@@ -1,5 +1,7 @@
 import QtQuick
+import Quickshell
 import Quickshell.Io
+import "Actions.js" as Actions
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui as Ui
@@ -9,6 +11,9 @@ Ui.BarWidget {
     moduleName: "ncecil.cooktop"
     implicitWidth: button.implicitWidth
     implicitHeight: button.implicitHeight
+    readonly property bool linking: setting("agentLinks", true) !== false && setting("agentLinks", true) !== "false"
+    readonly property string sampler: decodeURIComponent(String(Qt.resolvedUrl("cooktop-sampler")).replace(/^file:\/\//, ""))
+    readonly property string home: Quickshell.env("HOME")
     property bool popupOpen: false
     property bool stale: false
     property var history: []
@@ -21,6 +26,15 @@ Ui.BarWidget {
     function tone(key, fallback) {
         const m = paletteFile.text.match(new RegExp("^" + key + "\\s*=\\s*\"(#[a-fA-F0-9]{6})\"", "m"))
         return Qt.color(m ? m[1] : fallback)
+    }
+    function action(link, copy) {
+        return linking ? Actions.command(link, home, copy) : []
+    }
+    function activate(link, copy) {
+        const argv = action(link, copy)
+        if (!argv.length) return
+        Quickshell.execDetached(argv)
+        if (argv[0] !== "wl-copy") close()
     }
     function close() { popupOpen = false }
     function percent(n) { return n == null ? "—" : I18n.formatNumber(n, 0) + "%" }
@@ -35,6 +49,10 @@ Ui.BarWidget {
             line += "\n" + (task ? strings.t("lead").arg(safe(top[0])).arg(task).arg(percent(top[3]))
                                  : strings.t("appLead").arg(safe(top[0])).arg(percent(top[3])))
         }
+        if (linking && top && top[4]) {
+            const link = top[4]
+            line += "\n" + strings.t("traceSummary").arg(safe(link[0])).arg(safe(link[1])).arg(strings.t(link[3]))
+        }
         if (stalled) line += "\n" + strings.t("ioWarn").arg(percent(s.values[3]))
         return line
     }
@@ -43,17 +61,35 @@ Ui.BarWidget {
         try {
             const s = JSON.parse(line)
             if (!(s.at > 0) || s.values.length !== 4 || s.ranks.length !== 4) return
+            if (!linking && s.ranks.some(list => list.some(row => row.length > 4))) return
             history = (latest && (s.at - latest.at > 7000 || s.at <= latest.at) ? [] : history.slice(-59)).concat([s])
             stale = false
             watchdog.restart()
         } catch(e) { console.warn("Cooktop: invalid sample") }
     }
+    onLinkingChanged: {
+        close()
+        history = []
+        if (probe.running) {
+            probe.reconfiguring = true
+            probe.running = false
+        }
+    }
     Process {
         id: probe
-        command: [decodeURIComponent(String(Qt.resolvedUrl("cooktop-sampler")).replace(/^file:\/\//, ""))]
+        property bool reconfiguring: false
+        command: root.linking ? [root.sampler] : [root.sampler, "--no-links"]
         running: true
         stdout: SplitParser { onRead: line => root.accept(line) }
-        onExited: { root.stale = true; retry.restart() }
+        onExited: {
+            if (reconfiguring) {
+                reconfiguring = false
+                Qt.callLater(() => { probe.running = true })
+            } else {
+                root.stale = true
+                retry.restart()
+            }
+        }
     }
     Timer { id: retry; interval: 10000; onTriggered: probe.running = true }
     Timer { id: watchdog; interval: 7000; running: true; onTriggered: root.stale = true }

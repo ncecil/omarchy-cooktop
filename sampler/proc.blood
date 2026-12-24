@@ -2,6 +2,7 @@ namespace cooktop
 
 struct Process {
     parent: u64, start: u64, ticks: u64, pages: u64,
+    cwd: str = "", marker: str = "", unit: str = "",
     name: str, group: str = "", cargo: str = "", io: Option<u64> = .None
 }
 
@@ -32,6 +33,18 @@ fn clean(name: str) -> str {
 fn project(path: str, home: str) -> str {
     if home.is_empty() || !path.starts_with(home) { return "" }
     let tail = path[home.len()..path.len()].clone()
+    if tail.starts_with("/.cursor/worktrees/") {
+        let a = std.text.split_views(tail,"/")
+        if a.len() >= 5 { return "${clean(a[3])} / ${clean(a[4])}" }
+    }
+    if tail.contains("/.claude/worktrees/") {
+        let a = std.text.split_views(tail,"/")
+        for i in 1..a.len() {
+            if a[i]==".claude" && i+2<a.len() && a[i+1]=="worktrees" {
+                return "${clean(a[i-1])} / ${clean(a[i+2])}"
+            }
+        }
+    }
     if tail.starts_with("/.codex/worktrees/") {
         let a = std.text.split_views(tail, "/")
         if a.len() >= 5 { return "${clean(a[4])} / ${clean(a[3])}" }
@@ -100,7 +113,7 @@ fn traffic(s: str) -> Option<u64> {
     .Some(total)
 }
 
-fn snapshot(home: str) -> Snapshot needs { Linux, std.sys.Fs } fails { std.sys.IoError } {
+fn snapshot(home: str, linking: bool, prior: Snapshot) -> Snapshot needs { Linux, std.sys.Fs } fails { std.sys.IoError } {
     let result = Snapshot {}
     let entries = std.sys.Fs.list("/proc")?
     for e in entries {
@@ -115,6 +128,18 @@ fn snapshot(home: str) -> Snapshot needs { Linux, std.sys.Fs } fails { std.sys.I
             p.name = executable(path,p.name)
         }
         if p.name == "cargo" { p.cargo = cargo_task(command_line("$base/cmdline") ?? "") }
+        if linking && cwd.starts_with("$home/") {
+            let old = prior.index.get(pid) ?? prior.rows.len()
+            if old < prior.rows.len() && prior.rows[old].start == p.start && prior.rows[old].name == p.name && prior.rows[old].cwd == cwd {
+                p.marker = prior.rows[old].marker.clone()
+            } else {
+                p.marker = marker(pid)
+            }
+            let cg = read("$base/cgroup").trim()
+            let leaf = std.path.file_name(cg) ?? ""
+            p.unit = std.text.strip_suffix(leaf,".service") ?? ""
+            p.cwd = move cwd
+        }
         p.io = traffic(read("$base/io"))
         result.index.insert(pid,result.rows.len())
         result.rows.push(move p)

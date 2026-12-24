@@ -1,0 +1,33 @@
+namespace cooktop
+
+test "session metadata adapters with fake local records" {
+    provide { std.sys.Host, Linux } {
+        let base = std.os.env("COOKTOP_TEST_ROOT") ?? ""
+        assert !base.is_empty()
+        let now = std.sys.Clock.wall().ns.to_u64()/1000000000
+        let links = Links {}
+        codex(mut links,"$base/codex","/demo",now)
+        assert links.traces.len() == 1
+        assert links.traces[0].title == "Lighting"
+        assert (links.roots.get("/demo/.codex/worktrees/lights/orbit") ?? 0) == 1
+        assert (links.units.get("orbit-tests") ?? 0) == 1
+        assert (links.recent.get("/demo/Projects/other") ?? 0) == 1
+        assert !links.units.contains("ignored")
+        cursor_links(mut links,"$base/config",base,now)
+        assert links.traces.len() == 2 && links.traces[1].transcript
+        assert (links.roots.get("/demo/Projects/editor") ?? 0) == 2
+        let cur = Snapshot {}
+        cur.index.insert(998,0)
+        cur.pids.push(998)
+        cur.pids.push(999)
+        cur.rows.push(Process { parent:1, start:124, ticks:0, pages:0, name:"claude" })
+        cur.rows.push(Process { parent:998, start:200, ticks:0, pages:0, name:"build" })
+        claude(mut links,"$base/claude/sessions",cur)
+        assert links.traces.len() == 2
+        cur.rows[0].start = 123
+        claude(mut links,"$base/claude/sessions",cur)
+        assert links.traces.len() == 3
+        let hit = find_link(links,cur,1)
+        assert hit.index == 3 && link_json(links,hit).contains("Maps")
+    }
+}

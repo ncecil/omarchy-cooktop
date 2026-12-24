@@ -35,5 +35,17 @@
     "other": "%1 processes"
   },
   "task": "%1   ·   %2",
-  "appLead": "%1  ·  %2 CPU"
+  "appLead": "%1  ·  %2 CPU",
+  "session": "Session",
+  "service": "Service",
+  "directory": "Recent folder",
+  "worktree": "Worktree",
+  "thread": "Open thread ↗",
+  "transcript": "Open trace ↗",
+  "folder": "Open folder ↗",
+  "resume": "Copy resume",
+  "copied": "Copied",
+  "traceTitle": "%1  ·  %2",
+  "traceHint": "Right-click a session to copy its ID.",
+  "traceSummary": "%1  ·  %2  (%3)"
 }

@@ -1,9 +1,9 @@
 Package {
     name: "cooktop"
-    version: "0.2.0"
+    version: "0.3.0"
     entry: "cooktop.main"
     ffi: Ffi {
         symbols: ["cook_*"]
-        linux: Link { c_sources: ["linux.c"], libs: ["dl"] }
+        linux: Link { c_sources: ["linux.c","metadata.c"], libs: ["dl","sqlite3"] }
     }
 }

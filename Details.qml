@@ -7,6 +7,10 @@ Column {
     required property var monitor
     required property var catalog
     property int metric: 0
+    property string copied: ""
+    property bool onLink: false
+    Timer { id: resetCopy; interval: 1300; onTriggered: panel.copied = "" }
+    readonly property int lineHeight: Style.space(monitor.linking ? 61 : 42)
     property var frozen: null
     property int cursor: -1
     readonly property var series: frozen || monitor.history
@@ -188,7 +192,7 @@ Column {
         Label { anchors.right: parent.right; text: panel.t(["cpuRank","ramRank","gpuRank","ioRank"][panel.metric]); color: panel.tint }
     }
     Item {
-        width: parent.width; height: Style.space(5*42)
+        width: parent.width; height: panel.lineHeight * 5
         Label {
             visible: !panel.leaders.length; color: panel.muted
             anchors.centerIn: parent; text: panel.t("noSamples")
@@ -199,8 +203,10 @@ Column {
                 id: entry
                 required property int index
                 readonly property var dataRow: panel.leaders[index] || ["","",0,0]
+                readonly property var link: panel.monitor.linking && dataRow[4] ? dataRow[4] : null
+                readonly property bool actionable: !!link && panel.monitor.action(link, false).length > 0
                 visible: index < panel.leaders.length
-                width: parent.width; height: Style.space(42); y: index*height
+                width: parent.width; height: panel.lineHeight; y: index*height
                 Label {
                     width: parent.width - Style.space(128)
                     text: entry.dataRow[0]; font.bold: true; font.pixelSize: Style.font.subtitle
@@ -210,6 +216,54 @@ Column {
                     width: parent.width - Style.space(128)
                     readonly property string countLabel: panel.catalog.tn("procs", entry.dataRow[2]).arg(panel.num(entry.dataRow[2],0))
                     text: entry.dataRow[0] === entry.dataRow[1] ? countLabel : panel.t("task").arg(entry.dataRow[1]).arg(countLabel)
+                }
+                Item {
+                    y: Style.space(34); width: parent.width; height: Style.space(21)
+                    visible: !!entry.link
+                    Label {
+                        width: parent.width - badge.width - Style.space(10); height: parent.height
+                        text: entry.link ? panel.t("traceTitle").arg(entry.link[0]).arg(entry.link[1]) : ""
+                        color: panel.tint
+                        font.pixelSize: Style.font.bodySmall
+                        font.underline: go.containsMouse && entry.actionable
+                    }
+                    Label {
+                        id: badge
+                        anchors.right: parent.right; height: parent.height
+                        font.pixelSize: Style.font.bodySmall
+                        color: go.containsMouse ? panel.tint : panel.muted
+                        text: {
+                            const link = entry.link
+                            if (!link) return ""
+                            if (panel.copied === link[2]) return panel.t("copied")
+                            if (!go.containsMouse || !entry.actionable) return panel.t(link[3])
+                            if (link[0] === "Codex") return panel.t("thread")
+                            if (link[0] === "Claude Code") return panel.t("resume")
+                            return panel.t(link[5] === "transcript" ? "transcript" : "folder")
+                        }
+                    }
+                    MouseArea {
+                        id: go
+                        property string pressedId: ""
+                        anchors.fill: parent
+                        enabled: !!entry.link
+                        hoverEnabled: true
+                        cursorShape: entry.actionable ? Qt.PointingHandCursor : Qt.ArrowCursor
+                        acceptedButtons: Qt.LeftButton | Qt.RightButton
+                        onEntered: panel.onLink = true
+                        onExited: panel.onLink = false
+                        onPressed: pressedId = entry.link ? entry.link[2] : ""
+                        onClicked: mouse => {
+                            const link = entry.link
+                            if (!link || pressedId !== link[2]) return
+                            const copy = mouse.button === Qt.RightButton
+                            if (copy || link[0] === "Claude Code") {
+                                panel.copied = link[2]
+                                resetCopy.restart()
+                            }
+                            panel.monitor.activate(link, copy)
+                        }
+                    }
                 }
                 Label {
                     anchors.right: parent.right; text: panel.value(entry.dataRow[3])
@@ -229,6 +283,6 @@ Column {
     }
     Label {
         width: parent.width; color: panel.muted; font.pixelSize: Style.font.bodySmall
-        text: panel.t(["cpuNote","ramNote","gpuNote","ioNote"][panel.metric])
+        text: panel.onLink ? panel.t("traceHint") : panel.t(["cpuNote","ramNote","gpuNote","ioNote"][panel.metric])
     }
 }

@@ -8,7 +8,7 @@ fi
 # Build away from the live plugin to avoid shell reloads on every compiler write.
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
-cp sampler/*.blood sampler/linux.c "$scratch/"
+cp sampler/*.blood sampler/*.c "$scratch/"
 (
   cd "$scratch"
   export BLOOD_CPU="${BLOOD_CPU:-generic}"

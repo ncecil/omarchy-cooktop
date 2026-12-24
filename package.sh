@@ -9,7 +9,7 @@ id=$(jq -r .id manifest.json)
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 mkdir -p "$stage/$id" dist
-cp -R BarWidget.qml Details.qml i18n manifest.json cooktop-sampler LICENSE notices "$stage/$id/"
+cp -R BarWidget.qml Details.qml Actions.js i18n manifest.json cooktop-sampler LICENSE notices "$stage/$id/"
 omarchy plugin validate "$stage/$id"
 archive="cooktop-$version-linux-x86_64.tar.gz"
 tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -C "$stage" -czf "dist/$archive" "$id"

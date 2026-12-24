@@ -33,7 +33,7 @@ fn graphics(enabled: bool, now: u64, mut last: u64) -> Graphics needs { Linux } 
 }
 
 struct Group {
-    key: str, count: u64 = 0,
+    key: str, link: str = "", count: u64 = 0,
     totals: [f64;4] = [0.0;4], peak: [f64;4] = [0.0;4],
     tasks: [str;4] = ["","","",""]
 }
@@ -82,17 +82,19 @@ fn owner(row: Process, current: Snapshot) -> (str,str) {
     (group,task)
 }
 
-fn groups(current: Snapshot, prev: Snapshot, scale: Scale, gpu: Graphics) -> Vec<Group> {
+fn groups(current: Snapshot, prev: Snapshot, scale: Scale, gpu: Graphics, links: Links) -> Vec<Group> {
     let keys = Map.new<str,u64>()
     let out = Vec.new<Group>()
     for i in 0..current.rows.len() {
         let row = current.rows[i]
         let values = usage(current.pids[i],row,prev,scale,gpu)
         let (key,task) = owner(row,current)
-        let j = keys.get(key) ?? out.len()
+        let hit = find_link(links,current,i)
+        let bucket = "$key|${hit.index}"
+        let j = keys.get(bucket) ?? out.len()
         if j == out.len() {
-            keys.insert(key.clone(),j)
-            out.push(Group { key: move key })
+            keys.insert(move bucket,j)
+            out.push(Group { key: move key, link:link_json(links,hit) })
         }
         out[j].count += 1
         for k in 0..4 {
@@ -128,7 +130,8 @@ fn ranks(rows: Vec<Group>) -> str {
             if !taken.is_empty() { out.push(",") }
             taken.push(best)
             let g = rows[best]
-            out.push("[${std.json.encode(g.key)},${std.json.encode(g.tasks[k])},${g.count},${decimal(g.totals[k])}]")
+            let suffix = if g.link.is_empty() { "" } else { ",${g.link}" }
+            out.push("[${std.json.encode(g.key)},${std.json.encode(g.tasks[k])},${g.count},${decimal(g.totals[k])}$suffix]")
         }
         out.push("]")
     }

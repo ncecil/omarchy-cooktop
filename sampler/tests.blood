@@ -45,8 +45,54 @@ test "Cargo ancestry, labels, SM activity and ranks" {
     cur.rows.push(Process { parent:12, start:1150, ticks:200, pages:256, name:"scenarios" })
     let gpu = Graphics {}
     gpu.sm.insert(15, DeviceSample { sum:20, count:2 })
-    let items = groups(cur,Snapshot {},s,gpu)
+    let items = groups(cur,Snapshot {},s,gpu,Links {})
     assert items.len() == 1 && items[0].count == 2 && items[0].totals[2] == 10.0
     assert ranks(items).contains("[\"game / tree\",\"cargo test · scenarios\",2,25]")
     assert ranks([]) == "[[],[],[],[]]"
+}
+
+test "evidence priority, directory boundaries and ambiguous worktrees" {
+    let links = Links {}
+    let a = register(mut links,Trace { app:"Codex", id:"01234567-1234-1234-1234-123456789abc", title:"Build", root:"/repo" })
+    let b = register(mut links,Trace { app:"Cursor", id:"01234567-1234-1234-1234-123456789abd", title:"Tests", root:"/repo" })
+    assert a == 1 && b == 2
+    let cur = Snapshot {}
+    cur.pids.push(22)
+    cur.rows.push(Process { parent:1, start:123, ticks:10, pages:5, name:"cargo", cwd:"/repo/game/src" })
+    claim(mut links.recent,"/repo/game/src",b)
+    claim(mut links.roots,"/repo/game",a)
+    assert find_link(links,cur,0).index == a
+    claim(mut links.roots,"/repo/game",b)
+    assert find_link(links,cur,0).index == 0
+    cur.rows[0].cwd = "/repo/game2"
+    assert find_link(links,cur,0).index == 0
+    claim(mut links.units,"build-1",a)
+    cur.rows[0].unit = "build-1"
+    assert find_link(links,cur,0).why == "service"
+    claim(mut links.parents,"22:122",b)
+    assert find_link(links,cur,0).index == a
+    claim(mut links.parents,"22:123",b)
+    assert find_link(links,cur,0).index == b
+}
+
+test "shared checkout splits sessions and snapshot labels survive renaming" {
+    let links = Links {}
+    let cur = Snapshot {}
+    for i in 0..2 {
+        let id = "01234567-1234-1234-1234-123456789ab$i"
+        assert register(mut links,Trace { app:"Codex", id:id.clone(), title:"Chat $i", root:"/repo" }) == i+1
+        cur.pids.push(15+i)
+        cur.rows.push(Process { parent:1, start:3, ticks:150, pages:10, name:"build", group:"game", marker:"Codex:$id" })
+    }
+    let scale = Scale { hz:100, cores:4, page:4096, seconds:2.0, boot:1 }
+    let items = groups(cur,Snapshot {},scale,Graphics {},links)
+    assert items.len() == 2
+    links.traces[0].title = "Renamed"
+    assert ranks(items).contains("Chat 0") && !ranks(items).contains("Renamed")
+    assert display_title("Editor (2)") == "Editor (2)"
+    assert !display_title("<img> & %1").contains("<")
+    assert !valid_id("01234567-1234-1234-1234-123456789ab;")
+    assert !safe_path("/home/user/../escape")
+    assert project("/home/a/.cursor/worktrees/game/ui", "/home/a") == "game / ui"
+    assert project("/home/a/Projects/game/.claude/worktrees/maps", "/home/a") == "game / maps"
 }

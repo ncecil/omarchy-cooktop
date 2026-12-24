@@ -1,0 +1,199 @@
+namespace cooktop
+
+// A trace belongs to a sampled group. Capture its label and action alongside
+// the numbers so a later rename or a recycled PID cannot change a held peak.
+struct Trace { app: str, id: str, title: str, root: str, transcript: bool = false }
+struct Links {
+    traces: Vec<Trace> = []
+    ids: Map<str,u64> = Map.new()
+    roots: Map<str,u64> = Map.new()
+    units: Map<str,u64> = Map.new()
+    parents: Map<str,u64> = Map.new()
+    recent: Map<str,u64> = Map.new()
+}
+struct Match { index: u64 = 0, why: str = "" }
+
+// Keep ordinary title punctuation and Unicode, but omit control characters,
+// markup and placeholders that could change the shell tooltip.
+fn display_title(s: str) -> str {
+    let out = ""
+    let count = 0u64
+    for c in s.chars() {
+        if count >= 80 { break }
+        if std.text.is_alphanumeric(c) || c==32 || c==40 || c==41 || c==43 || c==44
+            || c==45 || c==46 || c==47 || c==58 || c==63 || c==95 || c==39 || c==35
+            || c==33 || c==8217 || c==8211 || c==8212 {
+            std.text.push_char(mut out,c)
+        } else { out.push(" ") }
+        count += 1
+    }
+    out.trim()
+}
+
+fn valid_id(s: str) -> bool {
+    if s.len() != 36 { return false }
+    for i in 0..36 {
+        if i == 8 || i == 13 || i == 18 || i == 23 {
+            if s.byte(i) != 45 { return false }
+        } else if !std.text.is_ascii_hexdigit(s.byte(i)) { return false }
+    }
+    true
+}
+
+fn safe_path(s: str) -> bool {
+    s.starts_with("/") && s.len() > 1 && s.len() <= 512 && !s.contains("/../")
+        && !s.contains("\x00") && !s.contains("\n") && !s.contains("\r")
+}
+
+// One-based indexes. Zero deliberately preserves conflicting evidence.
+fn claim(mut table: Map<str,u64>, key: str, index: u64) {
+    if key.is_empty() || index == 0 { return }
+    let before = table.get(key) ?? index
+    table.insert(key.clone(), if before == index { index } else { 0 })
+}
+
+fn register(mut links: Links, move trace: Trace) -> u64 {
+    if !valid_id(trace.id) || !safe_path(trace.root) { return 0 }
+    let i = links.traces.len()+1
+    let key = "${trace.app}:${trace.id}"
+    links.ids.insert(move key,i)
+    links.traces.push(move trace)
+    i
+}
+
+fn metadata(path: str, kind: u64, id: str) -> Vec<Vec<str>> needs { Linux } {
+    let buffer = [0u8;131072]
+    let n = Linux.query(path,kind,id,mut buffer)
+    let data = std.text.from_utf8_slice(buffer[0..n]) ?? ""
+    let rows = Vec.new<Vec<str>>()
+    for line in std.text.split_views(data,"\n") {
+        if line.is_empty() { continue }
+        let fields = std.json.decode<Vec<str>>(line) ?? []
+        if !fields.is_empty() { rows.push(move fields) }
+    }
+    rows
+}
+
+fn codex(mut links: Links, dir: str, home: str, now: u64) needs { Linux } {
+    let state = "$dir/state_5.sqlite"
+    let queried = 0u64
+    for r in metadata(state,0,"") {
+        if r.len()!=4 { continue }
+        let at = number(r[3])
+        let i = register(mut links,Trace { app:"Codex", id:r[0].clone(), title:display_title(r[1]), root:r[2].clone() })
+        if i == 0 || delta(now,at) > 1800 { continue }
+        if !project(r[2],home).is_empty() { claim(mut links.recent,r[2],i) }
+        if queried >= 12 { continue }
+        queried += 1
+        for action in metadata("$dir/thread_history_1.sqlite",2,r[0]) {
+            if action.len()!=2 { continue }
+            if safe_path(action[0]) && !project(action[0],home).is_empty() {
+                claim(mut links.recent,action[0],i)
+            }
+            claim(mut links.units,action[1],i)
+        }
+    }
+    for a in metadata(state,1,"") {
+        if a.len()!=2 || !safe_path(a[1]) { continue }
+        let i = links.ids.get("Codex:${a[0]}") ?? 0
+        claim(mut links.roots,a[1],i)
+    }
+}
+
+fn claude(mut links: Links, dir: str, current: Snapshot) needs { std.sys.Fs } {
+    let files = std.sys.Fs.list(dir) ?? []
+    for e in files {
+        if !e.name.ends_with(".json") { continue }
+        let pid = number(std.text.strip_suffix(e.name,".json") ?? "")
+        let idx = current.index.get(pid) ?? current.rows.len()
+        if idx >= current.rows.len() { continue }
+        let raw = command_line("$dir/${e.name}") ?? ""
+        let json = std.json.Cursor.new(raw)
+        let actual = (json.field("pid") ?? json).as_u64() ?? 0
+        let start = (json.field("procStart") ?? json).as_str() ?? ""
+        if pid == 0 || pid != actual || number(start) != current.rows[idx].start { continue }
+        let id = (json.field("sessionId") ?? json).as_str() ?? ""
+        let root = (json.field("cwd") ?? json).as_str() ?? ""
+        let title = (json.field("name") ?? json).as_str() ?? ""
+        let i = register(mut links,Trace { app:"Claude Code", id:move id, root:move root, title:display_title(title) })
+        claim(mut links.parents,"$pid:$start",i)
+    }
+}
+
+fn cursor_links(mut links: Links, config: str, home: str, now: u64) needs { Linux, std.sys.Fs } {
+    for r in metadata("$config/Cursor/User/globalStorage/state.vscdb",3,"") {
+        if r.len()!=5 || (r[3]!="local" && r[3]!="worktree") { continue }
+        let at = number(r[4])
+        let i = register(mut links,Trace { app:"Cursor", id:r[0].clone(), title:display_title(r[1]), root:r[2].clone() })
+        if i == 0 { continue }
+        let folder = r[2][1..r[2].len()].clone().replace("/","-")
+        let transcript = "$home/.cursor/projects/$folder/agent-transcripts/${r[0]}/${r[0]}.jsonl"
+        links.traces[i-1].transcript = std.sys.Fs.exists(transcript) ?? false
+        if r[3]=="worktree" { claim(mut links.roots,r[2],i) }
+        else if delta(now,at)<=1800 { claim(mut links.recent,r[2],i) }
+    }
+}
+
+fn refresh(home: str, current: Snapshot, now: u64) -> Links needs { Linux, std.sys.Fs, std.sys.Env } {
+    let links = Links {}
+    if home.is_empty() { return links }
+    codex(mut links,std.sys.Env.var("CODEX_HOME") ?? "$home/.codex",home,now)
+    let base = std.sys.Env.var("CLAUDE_CONFIG_DIR") ?? "$home/.claude"
+    claude(mut links,"$base/sessions",current)
+    cursor_links(mut links,std.sys.Env.var("XDG_CONFIG_HOME") ?? "$home/.config",home,now)
+    links
+}
+
+fn marker(pid: u64) -> str needs { Linux } {
+    let buf = [0u8;37]
+    if Linux.marker(pid,mut buf)!=37 { return "" }
+    let id = std.text.from_utf8_slice(buf[1..37]) ?? ""
+    if !valid_id(id) { return "" }
+    let app = if buf[0]==48 { "Codex" } else if buf[0]==49 { "Claude Code" } else { "Cursor" }
+    "$app:$id"
+}
+
+fn find_link(links: Links, current: Snapshot, row: u64) -> Match {
+    if links.traces.is_empty() { return Match {} }
+    let p = current.rows[row]
+    let ancestor = row
+    for _ in 0..16 {
+        if ancestor >= current.rows.len() { break }
+        let a = current.rows[ancestor]
+        let pid = current.pids[ancestor]
+        let parent = links.parents.get("$pid:${a.start}") ?? 0
+        if parent > 0 { return Match { index:parent, why:"session" } }
+        if !a.marker.is_empty() {
+            return Match { index:links.ids.get(a.marker) ?? 0, why:"session" }
+        }
+        if a.name == "systemd" || a.name == "codex" || a.name == "ChatGPT" { break }
+        ancestor = current.index.get(a.parent) ?? current.rows.len()
+    }
+    if links.units.lookup(p.unit) is .Some(found) {
+        return Match { index:found, why:"service" }
+    }
+    // Walk exact path components, never display labels or string prefixes.
+    // An attachment beats a recent directory hint, even in a subdirectory.
+    let fallback = Match {}
+    let path = p.cwd.clone()
+    for _ in 0..20 {
+        if path.len()<=1 { break }
+        if links.roots.lookup(path) is .Some(found) {
+            return Match { index:found, why:"worktree" }
+        }
+        if fallback.why.is_empty() && links.recent.lookup(path) is .Some(found) {
+            fallback = Match { index:found, why:"directory" }
+        }
+        path = std.path.parent(path) ?? ""
+    }
+    fallback
+}
+
+fn link_json(links: Links, hit: Match) -> str {
+    if hit.index==0 || hit.index>links.traces.len() { return "" }
+    let t = links.traces[hit.index-1]
+    let title = if t.title.is_empty() { t.id[0..8].clone() } else { t.title.clone() }
+    let path = if t.app=="Codex" { "" } else { t.root.clone() }
+    let fields: Vec<str> = [t.app.clone(),title,t.id.clone(),hit.why.clone(),path,if t.transcript { "transcript" } else { "" }]
+    std.json.encode(fields)
+}

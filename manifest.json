@@ -2,15 +2,32 @@
   "schemaVersion": 1,
   "id": "ncecil.cooktop",
   "name": "Cooktop",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "author": "ncecil",
   "license": "MIT",
-  "description": "Inspect recent machine load by project, worktree and application.",
-  "kinds": ["bar-widget"],
-  "entryPoints": {"barWidget": "BarWidget.qml"},
+  "description": "Trace CPU, memory, GPU and I/O spikes to worktrees, apps and local agent sessions.",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
   "barWidget": {
     "displayName": "Cooktop",
     "description": "CPU, memory, GPU and disk pressure with two minutes of local history.",
-    "category": "System", "allowMultiple": false, "defaultSection": "right"
+    "category": "System",
+    "allowMultiple": false,
+    "defaultSection": "right",
+    "defaults": {
+      "agentLinks": true
+    },
+    "schema": [
+      {
+        "key": "agentLinks",
+        "type": "boolean",
+        "label": "Show local agent sessions",
+        "defaultValue": true
+      }
+    ]
   }
 }

@@ -1,6 +1,8 @@
 namespace cooktop
 
 extern service Linux {
+    fn query(path: [u8], kind: u64, id: [u8], mut out: [u8]) -> u64 = "cook_query";
+    fn marker(pid: u64, mut out: [u8]) -> u64 = "cook_marker";
     fn owned(pid: u64) -> i32 = "cook_owned";
     fn hz() -> u64 = "cook_hz";
     fn page() -> u64 = "cook_page";
@@ -50,6 +52,9 @@ fn boot_ticks(hz: u64) -> u64 needs { std.sys.Fs } {
 
 fn run() needs { Linux, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
     let home = std.sys.Env.var("HOME") ?? ""
+    let linking = !std.os.args().contains("--no-links")
+    let links = Links {}
+    let nextRefresh = 0u64
     let hz = Linux.hz()
     let cores = Linux.cpus()
     let page = Linux.page()
@@ -58,13 +63,13 @@ fn run() needs { Linux, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Stdio } 
     let then = std.sys.Clock.now()
     let boot = boot_ticks(hz)
     let before = cpu()
-    let old = snapshot(home)?
+    let old = snapshot(home,linking,Snapshot {})?
     std.sys.Clock.sleep(std.time.millis(350))
     while true {
         let now = std.sys.Clock.now()
         let up = boot_ticks(hz)
         let current = cpu()
-        let rows = snapshot(home)?
+        let rows = snapshot(home,linking,old)?
         let (used,total) = memory()
         let elapsed = std.num.max(1u64,delta(now,then)).to_f64()/1000000000.0
         let scale = Scale { hz, cores, page, seconds: elapsed, boot }
@@ -76,7 +81,11 @@ fn run() needs { Linux, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Stdio } 
         let io = pressure("io")
         let cpuWait = pressure("cpu")
         let memWait = pressure("memory")
-        let leaders = ranks(groups(rows,old,scale,gpu))
+        if linking && now >= nextRefresh {
+            links = refresh(home,rows,at/1000000)
+            nextRefresh = now + 15000000000
+        }
+        let leaders = ranks(groups(rows,old,scale,gpu,links))
         let line = "{\"at\":${at/1000},\"values\":[${decimal(busy)},${decimal(ram)},${gpu.busy},$io],"
         line.push("\"cores\":$cores,\"ram\":[$used,$total],\"vram\":${gpu.vram},")
         line.push("\"wait\":[$cpuWait,$memWait],\"ranks\":$leaders}\n")
