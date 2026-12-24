@@ -1,0 +1,124 @@
+namespace cooktop
+
+struct Process {
+    parent: u64, start: u64, ticks: u64, pages: u64,
+    name: str, group: str = "", cargo: str = "", io: Option<u64> = .None
+}
+
+struct Snapshot {
+    rows: Vec<Process> = [], pids: Vec<u64> = [], index: Map<u64, u64> = Map.new()
+}
+
+fn read(path: str) -> str needs { std.sys.Fs } {
+    std.sys.Fs.read_text(path) ?? ""
+}
+
+fn number(s: str) -> u64 { std.num.parse_u64(s) ?? 0 }
+
+fn clean(name: str) -> str {
+    let out = ""
+    let count = 0u64
+    for x in name.chars() {
+        if count == 48 { break }
+        if std.text.is_alphanumeric(x) || x == 32 || x == 43 || x == 45 || x == 46 || x == 64 || x == 95 {
+            std.text.push_char(mut out,x)
+        } else { out.push("_") }
+        count += 1
+    }
+    let s = out.trim()
+    if s.is_empty() { "?" } else { s }
+}
+
+fn project(path: str, home: str) -> str {
+    if home.is_empty() || !path.starts_with(home) { return "" }
+    let tail = path[home.len()..path.len()].clone()
+    if tail.starts_with("/.codex/worktrees/") {
+        let a = std.text.split_views(tail, "/")
+        if a.len() >= 5 { return "${clean(a[4])} / ${clean(a[3])}" }
+    } else if tail.starts_with("/Projects/") || tail.starts_with("/Work/") {
+        let a = std.text.split_views(tail, "/")
+        if a.len() >= 3 && !a[2].is_empty() { return clean(a[2]) }
+    }
+    ""
+}
+
+fn executable(path: str, fallback: str) -> str {
+    let leaf = std.path.file_name(path) ?? ""
+    if !leaf.starts_with(fallback) && !path.contains("/target/") { return fallback.clone() }
+    let binary = std.text.strip_suffix(leaf, " (deleted)") ?? leaf.clone()
+    if binary.len() > 17 {
+        let end = binary.len() - 17
+        if binary.byte(end) == 45 {
+            for i in end+1..binary.len() {
+                if !std.text.is_ascii_hexdigit(binary.byte(i)) { return clean(binary) }
+            }
+            return clean(binary[0..end])
+        }
+    }
+    clean(binary)
+}
+
+fn command_line(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path,.Read)?
+    let buffer = std.bytes.Bytes.new()
+    let _ = std.sys.Fs.read_some_max(fd,mut buffer,4096) ?? 0
+    std.sys.Fs.close(move fd)?
+    buffer.to_str() ?? ""
+}
+
+fn cargo_task(args: str) -> str {
+    let parts = std.text.split_views(args, "\x00")
+    for i in 1..std.num.min(parts.len(),14) {
+        let a = parts[i]
+        if a == "test" || a == "build" || a == "check" || a == "run" || a == "clippy"
+            || a == "bench" || a == "nextest" || a == "doc" || a == "rustc" { return "cargo $a" }
+    }
+    "cargo"
+}
+
+// Linux comm can contain whitespace and parentheses. Only the last ')' terminates it.
+fn parse_stat(raw: str) -> Option<Process> {
+    let left = raw.find("(") ?? 0
+    let end = std.text.rfind(raw, ")") ?? 0
+    if left == 0 || end <= left || end + 2 >= raw.len() || raw.byte(end+1) != 32 { return .None }
+    let tail = raw[end+2..raw.len()].clone()
+    let f = std.text.split_views(tail, " ")
+    if f.len() < 22 { return .None }
+    .Some(Process { parent: number(f[1]), start: number(f[19]), ticks: number(f[11])+number(f[12]),
+                    pages: number(f[21]), name: clean(raw[left+1..end]) })
+}
+
+fn traffic(s: str) -> Option<u64> {
+    if s.is_empty() { return .None }
+    let total = 0u64
+    for line in std.text.split_views(s, "\n") {
+        if line.starts_with("read_bytes: ") || line.starts_with("write_bytes: ") {
+            let start = (line.find(" ") ?? 0) + 1
+            total += number(line[start..line.len()])
+        }
+    }
+    .Some(total)
+}
+
+fn snapshot(home: str) -> Snapshot needs { Linux, std.sys.Fs } fails { std.sys.IoError } {
+    let result = Snapshot {}
+    let entries = std.sys.Fs.list("/proc")?
+    for e in entries {
+        let pid = number(e.name)
+        if pid == 0 || Linux.owned(pid) == 0 { continue }
+        let base = "/proc/$pid"
+        let .Some(p) = parse_stat(read("$base/stat")) else { continue }
+        let cwd = std.sys.Fs.read_link("$base/cwd") ?? ""
+        p.group = project(cwd,home)
+        if p.name.len() == 15 || !p.group.is_empty() {
+            let path = std.sys.Fs.read_link("$base/exe") ?? ""
+            p.name = executable(path,p.name)
+        }
+        if p.name == "cargo" { p.cargo = cargo_task(command_line("$base/cmdline") ?? "") }
+        p.io = traffic(read("$base/io"))
+        result.index.insert(pid,result.rows.len())
+        result.rows.push(move p)
+        result.pids.push(pid)
+    }
+    result
+}

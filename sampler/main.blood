@@ -1,0 +1,95 @@
+namespace cooktop
+
+extern service Linux {
+    fn owned(pid: u64) -> i32 = "cook_owned";
+    fn hz() -> u64 = "cook_hz";
+    fn page() -> u64 = "cook_page";
+    fn cpus() -> u64 = "cook_cpus";
+    fn init() -> i32 = "cook_init";
+    fn gpu(since: u64, mut out: [u64]) -> u64 = "cook_gpu";
+}
+
+fn cpu() -> (u64,u64) needs { std.sys.Fs } {
+    let raw = read("/proc/stat")
+    let line = raw[0..(raw.find("\n") ?? raw.len())]
+    let fields = std.text.split_whitespace(line)
+    if fields.len() < 9 { return (0,0) }
+    let total = 0u64
+    for i in 1..9 { total += number(fields[i]) }
+    (total,number(fields[4])+number(fields[5]))
+}
+
+fn pressure(kind: str) -> str needs { std.sys.Fs } {
+    let data = read("/proc/pressure/$kind")
+    let fields = std.text.split_views(data," ")
+    if fields.len() < 2 || !fields[1].starts_with("avg10=") { return "null" }
+    let n = std.num.parse_f64(fields[1][6..fields[1].len()]) ?? 0.0
+    decimal(n)
+}
+
+fn memory() -> (u64,u64) needs { std.sys.Fs } {
+    let total = 0u64
+    let avail = 0u64
+    let data = read("/proc/meminfo")
+    for line in std.text.split_views(data,"\n") {
+        if line.starts_with("MemTotal:") || line.starts_with("MemAvailable:") {
+            let fields = std.text.split_whitespace(line)
+            if fields.len() < 2 { continue }
+            if fields[0] == "MemTotal:" { total = number(fields[1])/1024 }
+            else { avail = number(fields[1])/1024 }
+        }
+    }
+    (delta(total,avail),total)
+}
+
+fn boot_ticks(hz: u64) -> u64 needs { std.sys.Fs } {
+    let s = read("/proc/uptime")
+    let uptime = std.num.parse_f64(s[0..(s.find(" ") ?? s.len())]) ?? 0.0
+    (uptime * hz.to_f64()).to_u64()
+}
+
+fn run() needs { Linux, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let hz = Linux.hz()
+    let cores = Linux.cpus()
+    let page = Linux.page()
+    let enabled = Linux.init() == 1
+    let last = 0u64
+    let then = std.sys.Clock.now()
+    let boot = boot_ticks(hz)
+    let before = cpu()
+    let old = snapshot(home)?
+    std.sys.Clock.sleep(std.time.millis(350))
+    while true {
+        let now = std.sys.Clock.now()
+        let up = boot_ticks(hz)
+        let current = cpu()
+        let rows = snapshot(home)?
+        let (used,total) = memory()
+        let elapsed = std.num.max(1u64,delta(now,then)).to_f64()/1000000000.0
+        let scale = Scale { hz, cores, page, seconds: elapsed, boot }
+        let at = std.sys.Clock.wall().ns.to_u64()/1000
+        let gpu = graphics(enabled,at,mut last)
+        let ticks = std.num.max(1u64,delta(current.0,before.0))
+        let busy = delta(ticks,delta(current.1,before.1)).to_f64()*100.0/ticks.to_f64()
+        let ram = used.to_f64()*100.0/std.num.max(total,1u64).to_f64()
+        let io = pressure("io")
+        let cpuWait = pressure("cpu")
+        let memWait = pressure("memory")
+        let leaders = ranks(groups(rows,old,scale,gpu))
+        let line = "{\"at\":${at/1000},\"values\":[${decimal(busy)},${decimal(ram)},${gpu.busy},$io],"
+        line.push("\"cores\":$cores,\"ram\":[$used,$total],\"vram\":${gpu.vram},")
+        line.push("\"wait\":[$cpuWait,$memWait],\"ranks\":$leaders}\n")
+        std.sys.Stdio.write_out(line)?
+        before = current
+        old = move rows
+        boot = up
+        then = now
+        let duration = delta(std.sys.Clock.now(),now)
+        std.sys.Clock.sleep(std.time.Duration { ns: std.num.max(200000000u64,delta(2000000000,duration)).to_i64() })
+    }
+}
+
+pub fn main() needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    provide { Linux } { run()? }
+}

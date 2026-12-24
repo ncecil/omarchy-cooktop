@@ -1,0 +1,137 @@
+namespace cooktop
+
+@derive(Copy)
+struct DeviceSample { sum: u64 = 0, count: u64 = 0 }
+
+struct Graphics {
+    busy: str = "null", vram: str = "[null,null]",
+    sm: Map<u64,DeviceSample> = Map.new()
+}
+
+fn graphics(enabled: bool, now: u64, mut last: u64) -> Graphics needs { Linux } {
+    let result = Graphics {}
+    if !enabled { return result }
+    let data = [0u64;3075]
+    let since = std.num.max(last, now-2500000)
+    let n = Linux.gpu(since, mut data)
+    if n < 3 { return result }
+    result.busy = "${data[0]}"
+    if data[2] > 0 { result.vram = "[${data[1]/1048576},${data[2]/1048576}]" }
+    let i = 3u64
+    while i+2 < n {
+        let pid = data[i]
+        let sm = data[i+1]
+        let stamp = data[i+2]
+        if stamp > since && sm <= 100 {
+            let v = result.sm.get(pid) ?? DeviceSample {}
+            result.sm.insert(pid,DeviceSample { sum: v.sum+sm, count: v.count+1 })
+        }
+        last = std.num.max(last,stamp)
+        i += 3
+    }
+    result
+}
+
+struct Group {
+    key: str, count: u64 = 0,
+    totals: [f64;4] = [0.0;4], peak: [f64;4] = [0.0;4],
+    tasks: [str;4] = ["","","",""]
+}
+
+@derive(Copy)
+struct Scale { hz: u64, cores: u64, page: u64, seconds: f64, boot: u64 }
+
+fn delta(x: u64, y: u64) -> u64 { if x > y { x-y } else { 0 } }
+
+// PID alone isn't an identity. A different start tick can indicate reuse.
+fn usage(pid: u64, row: Process, prev: Snapshot, scale: Scale, gpu: Graphics) -> [f64;4] {
+    let ticks = 0u64
+    let bytes = 0u64
+    let old = prev.index.get(pid) ?? prev.rows.len()
+    if old < prev.rows.len() && row.start == prev.rows[old].start {
+        let before = prev.rows[old]
+        ticks = delta(row.ticks,before.ticks)
+        if row.io is .Some(a) && before.io is .Some(b) { bytes = delta(a,b) }
+    } else if row.start >= scale.boot {
+        ticks = row.ticks
+        bytes = row.io ?? 0
+    }
+    let sm = gpu.sm.get(pid) ?? DeviceSample {}
+    [ticks.to_f64()*100.0/(scale.seconds*scale.hz.to_f64()*scale.cores.to_f64()),
+     row.pages.to_f64()*scale.page.to_f64()/1048576.0,
+     sm.sum.to_f64()/std.num.max(1u64,sm.count).to_f64(),
+     bytes.to_f64()/scale.seconds/1048576.0]
+}
+
+fn owner(row: Process, current: Snapshot) -> (str,str) {
+    let group = row.group.clone()
+    let task = row.cargo.clone()
+    let parent = row.parent
+    for _ in 0..12 {
+        let i = current.index.get(parent) ?? current.rows.len()
+        if i >= current.rows.len() { break }
+        let p = current.rows[i]
+        if p.name == "systemd" || p.name == "codex" || p.name == "ChatGPT" { break }
+        if group.is_empty() { group = p.group.clone() }
+        if task.is_empty() { task = p.cargo.clone() }
+        parent = p.parent
+    }
+    if group.is_empty() { group = row.name.clone() }
+    if task.is_empty() { task = row.name.clone() }
+    else if row.name != "cargo" { task.push(" · ${row.name}") }
+    (group,task)
+}
+
+fn groups(current: Snapshot, prev: Snapshot, scale: Scale, gpu: Graphics) -> Vec<Group> {
+    let keys = Map.new<str,u64>()
+    let out = Vec.new<Group>()
+    for i in 0..current.rows.len() {
+        let row = current.rows[i]
+        let values = usage(current.pids[i],row,prev,scale,gpu)
+        let (key,task) = owner(row,current)
+        let j = keys.get(key) ?? out.len()
+        if j == out.len() {
+            keys.insert(key.clone(),j)
+            out.push(Group { key: move key })
+        }
+        out[j].count += 1
+        for k in 0..4 {
+            out[j].totals[k] += values[k]
+            if values[k] > out[j].peak[k] {
+                out[j].peak[k] = values[k]
+                out[j].tasks[k] = task.clone()
+            }
+        }
+    }
+    out
+}
+
+fn decimal(n: f64) -> str {
+    let s = ""
+    std.text.push_f64_trimmed(mut s,n,1)
+    s
+}
+
+fn ranks(rows: Vec<Group>) -> str {
+    let out = "["
+    for k in 0..4 {
+        if k > 0 { out.push(",") }
+        out.push("[")
+        let taken = Vec.new<u64>()
+        for _ in 0..5 {
+            let best = rows.len()
+            for i in 0..rows.len() {
+                if rows[i].totals[k] >= 0.05 && !taken.contains(i)
+                    && (best == rows.len() || rows[i].totals[k] > rows[best].totals[k]) { best = i }
+            }
+            if best == rows.len() { break }
+            if !taken.is_empty() { out.push(",") }
+            taken.push(best)
+            let g = rows[best]
+            out.push("[${std.json.encode(g.key)},${std.json.encode(g.tasks[k])},${g.count},${decimal(g.totals[k])}]")
+        }
+        out.push("]")
+    }
+    out.push("]")
+    out
+}

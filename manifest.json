@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "id": "ncecil.cooktop",
+  "name": "Cooktop",
+  "version": "0.2.0",
+  "author": "ncecil",
+  "license": "MIT",
+  "description": "Inspect recent machine load by project, worktree and application.",
+  "kinds": ["bar-widget"],
+  "entryPoints": {"barWidget": "BarWidget.qml"},
+  "barWidget": {
+    "displayName": "Cooktop",
+    "description": "CPU, memory, GPU and disk pressure with two minutes of local history.",
+    "category": "System", "allowMultiple": false, "defaultSection": "right"
+  }
+}

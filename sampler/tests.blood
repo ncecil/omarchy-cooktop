@@ -1,0 +1,52 @@
+namespace cooktop
+
+test "separate worktrees and suppress markup" {
+    assert project("/home/a/.codex/worktrees/lighting/orbit/crates", "/home/a") == "orbit / lighting"
+    assert project("/home/a/Projects/orbit/crates", "/home/a") == "orbit"
+    assert project("/home/a2/Projects/orbit", "/home/a") == ""
+    assert clean("<img>&") == "_img__"
+    assert clean("démo-森") == "démo-森"
+    assert executable("/src/target/debug/scenarios-123456781234abcd", "scenarios-12345") == "scenarios"
+    assert cargo_task("cargo\x00test\x00--workspace\x00") == "cargo test"
+}
+
+test "read proc counters including tricky comm and missing data" {
+    assert parse_stat("").is_none()
+    let parsed = parse_stat("42 (worker) A) S 11 0 0 0 0 0 0 0 0 0 3 7 0 0 0 0 0 0 65 0 33 0")
+    assert parsed.is_some()
+    if parsed is .Some(p) {
+        assert p.name == "worker_ A"
+        assert p.parent == 11 && p.start == 65 && p.ticks == 10 && p.pages == 33
+    }
+    assert traffic("read_bytes: 33\nwrite_bytes: 20\ncancelled_write_bytes: 5\n") == .Some(53)
+    assert traffic("").is_none()
+}
+
+test "reuse, CPU share, negative deltas and missing GPU" {
+    let s = Scale { hz:100, cores:4, page:4096, seconds:2.0, boot:1000 }
+    let old = Snapshot {}
+    old.index.insert(45,0)
+    old.rows.push(Process { parent:1, start:5, ticks:900, pages:3, name:"worker" })
+    let row = Process { parent:1, start:1200, ticks:200, pages:512, name:"rustc", io:.Some(2097152) }
+    let v = usage(45,row,old,s,Graphics {})
+    assert v[0] == 25.0 && v[1] == 2.0 && v[2] == 0.0 && v[3] == 1.0
+    row.start = 5
+    let reset = usage(45,row,old,s,Graphics {})
+    assert reset[0] == 0.0 && reset[3] == 0.0
+}
+
+test "Cargo ancestry, labels, SM activity and ranks" {
+    let s = Scale { hz:100, cores:4, page:4096, seconds:2.0, boot:1000 }
+    let cur = Snapshot {}
+    cur.index.insert(12,0)
+    cur.pids.push(12)
+    cur.pids.push(15)
+    cur.rows.push(Process { parent:1, start:1100, ticks:0, pages:0, name:"cargo", cargo:"cargo test", group:"game / tree" })
+    cur.rows.push(Process { parent:12, start:1150, ticks:200, pages:256, name:"scenarios" })
+    let gpu = Graphics {}
+    gpu.sm.insert(15, DeviceSample { sum:20, count:2 })
+    let items = groups(cur,Snapshot {},s,gpu)
+    assert items.len() == 1 && items[0].count == 2 && items[0].totals[2] == 10.0
+    assert ranks(items).contains("[\"game / tree\",\"cargo test · scenarios\",2,25]")
+    assert ranks([]) == "[[],[],[],[]]"
+}
