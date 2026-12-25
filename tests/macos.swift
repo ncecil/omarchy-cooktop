@@ -72,6 +72,19 @@ struct Tests {
         assert(history.sample?.otherUsage(held!.link!, excluding: .ram) == "24% CPU")
         history.resume()
         assert(history.sample?.rows(.cpu, byAgent: true).isEmpty == true)
+        let detached = agent.replacingOccurrences(of: #""node",8"#, with: #""1 build job",0"#)
+        let combined = memory.replacingOccurrences(of: "node", with: "node · 1 build job")
+        let jobs = ranked("[[\(detached)],[\(sameName),\(combined)],[],[]]")
+        assert(!history.accept(jobs, linking: false))
+        assert(!history.accept(jobs.replacingOccurrences(of: "session", with: "directory"), linking: true))
+        assert(!history.accept(jobs.replacingOccurrences(of: "1 build job", with: ""), linking: true))
+        assert(!history.accept(jobs.replacingOccurrences(of: #""build",2"#, with: #""build",0"#), linking: true))
+        assert(history.accept(jobs, linking: true))
+        let work = history.sample?.rows(.cpu, byAgent: true).first
+        assert(work?.detail == "1 build job")
+        assert(history.sample?.rows(.ram, byAgent: true).last?.detail == "node · 1 build job · 8 processes")
+        assert(history.sample?.otherUsage(work!.link!, excluding: .cpu) == "2.0 GiB")
+        assert(Metric.ram.format(0.3, rank: true) == "<1 MiB")
         print("macOS history and actions passed")
     }
 }

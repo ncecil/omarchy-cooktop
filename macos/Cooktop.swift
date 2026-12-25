@@ -6,7 +6,7 @@ import SwiftUI
 final class Cooktop: NSObject, NSApplicationDelegate, NSPopoverDelegate, ObservableObject {
     @Published var history = History()
     @Published private(set) var stale = false
-    @Published var linking = UserDefaults.standard.object(forKey: "agentLinks") as? Bool ?? true {
+    @Published var linking = UserDefaults.standard.bool(forKey: "agentLinks") {
         didSet {
             UserDefaults.standard.set(linking, forKey: "agentLinks")
             stop()
@@ -18,9 +18,15 @@ final class Cooktop: NSObject, NSApplicationDelegate, NSPopoverDelegate, Observa
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let popover = NSPopover()
     private var child: Process?
+    private let helper = Bundle.main.url(forAuxiliaryExecutable: "cooktop-vm")
+    var includesVM: Bool { linking && helper != nil }
+    private var collector: Process?
+    private var frames: Pipe?
+    private var nextAttempt = Date.distantPast
     private var timer: Timer?
 
     static func main() {
+        UserDefaults.standard.register(defaults: ["agentLinks": true])
         let app = NSApplication.shared
         let delegate = Cooktop()
         app.delegate = delegate
@@ -56,7 +62,28 @@ final class Cooktop: NSObject, NSApplicationDelegate, NSPopoverDelegate, Observa
     private func stop() {
         timer?.invalidate()
         if let child, child.isRunning { child.terminate() }
+        if let collector, collector.isRunning { collector.terminate() }
         child = nil
+        collector = nil
+        frames = nil
+        nextAttempt = .distantPast
+    }
+
+    // Keep the sampler running if the optional collector exits. Retain the
+    // writer in the app so a new collector can resume on the same pipe.
+    private func collect() {
+        guard let helper, let frames, collector?.isRunning != true, Date() >= nextAttempt else { return }
+        nextAttempt = Date().addingTimeInterval(15)
+        let process = Process()
+        process.executableURL = helper
+        process.arguments = ["--collect"]
+        process.standardOutput = frames.fileHandleForWriting
+        do {
+            try process.run()
+            collector = process
+        } catch {
+            collector = nil
+        }
     }
 
     @objc private func retry() {
@@ -82,9 +109,16 @@ final class Cooktop: NSObject, NSApplicationDelegate, NSPopoverDelegate, Observa
         let pipe = Pipe()
         process.executableURL = sampler
         process.arguments = linking ? [] : ["--no-links"]
+        if includesVM {
+            let input = Pipe()
+            frames = input
+            process.standardInput = input
+            process.arguments = ["--vm-stdin"]
+        }
         process.standardOutput = pipe
         do { try process.run() } catch { retry(); return }
         child = process
+        collect()
         watch()
         draw()
         Task {
@@ -93,6 +127,7 @@ final class Cooktop: NSObject, NSApplicationDelegate, NSPopoverDelegate, Observa
                     // An earlier sampler can still have buffered lines after toggling links.
                     guard child === process else { return }
                     if history.accept(line, linking: linking) {
+                        collect()
                         if stale { stale = false }
                         watch()
                         draw()

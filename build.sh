@@ -1,7 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")"
-if [[ $(uname -s) == Darwin ]]; then
+platform=$(uname -s)
+vm=false
+if [[ $# == 1 && $1 == --with-vm ]]; then
+  [[ $platform == Darwin ]] || { echo '--with-vm requires macOS.' >&2; exit 1; }
+  command -v go >/dev/null || { echo '--with-vm requires Go 1.24 or later.' >&2; exit 1; }
+  vm=true
+elif [[ $# != 0 ]]; then
+  echo 'Usage: ./build.sh [--with-vm]' >&2
+  exit 2
+fi
+if [[ $platform == Darwin ]]; then
   export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-14.0}"
 fi
 if ! blood --version | grep -F 'blood 0.0.22 ' >/dev/null; then
@@ -19,7 +29,7 @@ cp sampler/*.blood sampler/*.c "$scratch/"
   blood test --release
   blood build --release -o cooktop-sampler
 )
-if [[ $(uname -s) == Darwin ]]; then
+if [[ $platform == Darwin ]]; then
   swiftc macos/Sample.swift tests/macos.swift -o "$scratch/tests"
   "$scratch/tests"
   app="$scratch/Cooktop.app/Contents"
@@ -29,6 +39,7 @@ if [[ $(uname -s) == Darwin ]]; then
   cp macos/Info.plist "$app/"
   plutil -insert CFBundleShortVersionString -string "$(plutil -extract version raw manifest.json)" "$app/Info.plist"
   cp -R LICENSE notices "$app/Resources/"
+  if $vm; then ./macos/vm/build.sh "$app"; fi
   codesign -s - "$scratch/Cooktop.app"
   # Replace the signed bundle as a unit. Merging can leave stale executables.
   if [[ -e Cooktop.app || -L Cooktop.app ]]; then

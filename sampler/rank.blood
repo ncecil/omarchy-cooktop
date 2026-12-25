@@ -83,7 +83,21 @@ fn owner(row: Process, current: Snapshot) -> (str,str) {
     (group,task)
 }
 
-struct Rankings { workloads: Vec<Group> = [], agents: Vec<Group> = [] }
+struct Rankings {
+    workloads: Vec<Group> = [], agents: Vec<Group> = [],
+    sessions: Map<u64,u64> = Map.new()
+}
+
+// Both process and job measurements use the provider's exact session index.
+fn agent(mut out: Rankings, links: Links, index: u64) -> u64 {
+    let i = out.sessions.get(index) ?? out.agents.len()
+    if i == out.agents.len() {
+        out.sessions.insert(index,i)
+        let hit = Match { index, why:"session" }
+        out.agents.push(Group { key:links.traces[index-1].app.clone(), link:link_json(links,hit) })
+    }
+    i
+}
 
 fn tally(mut group: Group, values: [f64;4], task: str) {
     group.count += 1
@@ -98,7 +112,6 @@ fn tally(mut group: Group, values: [f64;4], task: str) {
 
 fn groups(current: Snapshot, prev: Snapshot, scale: Scale, gpu: Graphics, links: Links, byAgent: bool) -> Rankings {
     let keys = Map.new<str,u64>()
-    let sessions = Map.new<u64,u64>()
     let out = Rankings {}
     for i in 0..current.rows.len() {
         let row = current.rows[i]
@@ -117,16 +130,41 @@ fn groups(current: Snapshot, prev: Snapshot, scale: Scale, gpu: Graphics, links:
         // Accumulate by session before the top-five cutoff. A path match can
         // include unrelated work in the same checkout, so exclude it here.
         if !session { continue }
-        let a = sessions.get(hit.index) ?? out.agents.len()
-        if a == out.agents.len() {
-            sessions.insert(hit.index,a)
-            let app = links.traces[hit.index-1].app.clone()
-            out.agents.push(Group { key:move app, link:link_json(links,hit) })
-        }
+        let a = agent(mut out,links,hit.index)
         let label = if key == task { task.clone() } else { "$key · $task" }
         tally(mut out.agents[a],values,label)
     }
     out
+}
+
+// Add measured guest work before the agent cutoff. The Mac already accounts
+// for the VM in its system and workload readings. Leave those alone.
+fn add_guests(mut out: Rankings, raw: str, links: Links, cores: u64) {
+    if cores == 0 { return }
+    let rows = std.json.decode<Vec<Vec<str>>>(raw) ?? []
+    let seen = Map.new<u64,bool>()
+    for r in rows {
+        if r.len()!=5 { continue }
+        let index = links.ids.get(r[0]) ?? 0
+        if index == 0 || (seen.get(index) ?? false) { continue }
+        let count = number(r[2])
+        if count == 0 || count > 512 || r[1].is_empty() || r[1].len() > 96 { continue }
+        // One core is 1000 millicores, or 100 / logical CPUs percent.
+        let cpu = number(r[3]).to_f64() / (10.0*cores.to_f64())
+        let ram = number(r[4]).to_f64() / 1048576.0
+        if cpu == 0.0 && ram == 0.0 { continue }
+        seen.insert(index,true)
+        let a = agent(mut out,links,index)
+        let values = [cpu,ram]
+        for k in 0..2 {
+            if values[k] == 0.0 { continue }
+            out.agents[a].totals[k] += values[k]
+            // The job label includes its own count. Keep count reserved for
+            // local processes, even when a detached job is all that remains.
+            if !out.agents[a].tasks[k].is_empty() { out.agents[a].tasks[k].push(" · ") }
+            out.agents[a].tasks[k].push(r[1])
+        }
+    }
 }
 
 fn decimal(n: f64) -> str {

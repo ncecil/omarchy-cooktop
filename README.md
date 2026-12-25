@@ -80,13 +80,26 @@ Look for **C R G** in the menu bar. Click the graphs to open the panel. Hover to
 
 Choose **Agents** to rank the five busiest sessions for the selected metric. Cooktop adds up each session’s processes across folders before ranking them, including jobs that fall below the top five in **Worktrees & apps**. Each row shows the session title, busiest task, process count and any other metrics where the session ranks in the top five. Choose **RAM** to find idle jobs. The panel remembers your view and metric. The chart still shows overall activity.
 
-Only **Session** matches count toward these totals. Folder hints, shared app helpers and virtual machines stay in **Worktrees & apps**. Turning off **Agent links** hides the Agents view and omits `agents` from the sampler output.
+Only **Session** matches count toward these totals. Folder hints, shared app helpers and the VM itself stay in **Worktrees & apps**. Turning off **Agent links** hides the Agents view and omits `agents` from the sampler output.
 
 On macOS, Cooktop also looks for the nearest `.git` file or directory under `~/git`. For example, a build in `~/git/team/orbit/src` appears under **orbit**.
 
 - CPU covers all logical CPUs. RAM estimates physical memory used by non-purgeable internal, wired and compressed pages.
 - GPU shows device utilization when the driver exposes it. Per-process GPU activity and dedicated VRAM readings are unavailable.
 - **Disk I/O** shows estimated read and write traffic across your sampled processes in MiB/s. The JSON field is `ioMiBps`. Linux pressure readings (`values[3]` and `wait`) stay `null` on macOS.
+
+### Include container usage in Agents (optional)
+
+The default build needs no Go toolchain and runs just the app and sampler. To add CPU and memory from local Docker Desktop containers and Dagger executions to the same session rows, install Go 1.24 or later and run `./build.sh --with-vm`. Quit Cooktop and move the whole new bundle to `~/Applications/Cooktop.app`, replacing any previous copy.
+
+```bash
+./macos/agent-path.py install
+open ~/Applications/Cooktop.app
+```
+
+The installer adds a marked block to `.zshenv` and `.zlogin` under `$ZDOTDIR` or your home directory. New zsh shells with a Codex, Claude Code or Cursor session ID find the bundled launchers first on PATH. Keep using your usual commands. Set `COOKTOP_VM_DISABLE=1` to bypass them or run `./macos/agent-path.py remove` to remove both blocks. Building and opening the app never edit shell files.
+
+Only jobs started through those launchers while **Agent links** is on can contribute. Very short jobs, cache hits and commands using absolute paths can be missing. Shared VM overhead stays unassigned. See [how the helper measures jobs and handles local data](macos/vm/README.md).
 
 ## Read the bar
 
@@ -107,7 +120,7 @@ On Linux, totals cover the machine.
 | GPU | Device utilization and VRAM usage | NVIDIA streaming multiprocessor activity. Samples can overlap or be missing |
 | I/O stalls | Time with at least one task waiting on I/O, averaged over 10 seconds | Estimated read and write traffic. High throughput alone does not establish the cause of a stall |
 
-Cooktop reads process counters, working directories, executable names and Cargo arguments locally. It samples every two seconds, keeps 60 readings in memory and retains a held view until you resume or dismiss it. No network requests or history files. Project and process names can appear on screen.
+Cooktop reads process counters, working directories, executable names and Cargo arguments locally. It samples every two seconds, keeps 60 readings in memory and retains a held view until you resume or dismiss it. The default build makes no network requests. Neither build writes history files. Project and process names can appear on screen.
 
 ## Build from source on Linux
 
@@ -139,6 +152,8 @@ Run `./package.sh` on x86-64 Omarchy with jq to build, test and validate a relea
 ## Development and tests
 
 Both builds run `blood check` and `blood test --release`. Run `./tests/providers.sh` with the SQLite CLI for provider fixtures and `node tests/actions.cjs` to check Omarchy link routing. On macOS the build also runs [history and action tests](tests/macos.swift), and the provider fixtures start a disposable process to check the native adapter. The tests use synthetic session data.
+
+On macOS, `./build.sh --with-vm` also runs the Go tests. Follow it with `./tests/vm.sh` to exercise the launchers and sampler with a temporary home and fake tools. These tests need neither Docker nor Dagger.
 
 The QML and [macOS app](macos/) launch the same sampler and read one JSON line per sample. [proc.blood](sampler/proc.blood) collects process data, [rank.blood](sampler/rank.blood) groups and ranks tasks, and [links.blood](sampler/links.blood) matches sessions using [metadata.c](sampler/metadata.c). [linux.c](sampler/linux.c) connects to Linux and NVML. [macos.c](sampler/macos.c) reads Mach, libproc and IOKit counters.
 

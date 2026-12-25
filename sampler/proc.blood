@@ -151,7 +151,9 @@ fn mac_shared_app(label: str) -> str {
 fn record(mut result: Snapshot, prior: Snapshot, pid: u64, move p: Process, move cwd: str,
           home: str, linking: bool) needs { Platform, std.sys.Fs } {
     let local = cwd.starts_with("$home/")
-    if linking && !p.shared && !home.is_empty() && (local || (std.os.target() is .MacOs && mac_temp(cwd))) {
+    let eligible = if std.os.target() is .MacOs { !p.shared && !home.is_empty() && (local || mac_temp(cwd)) }
+                   else { local }
+    if linking && eligible {
         // Look up explicit markers in scratch directories without treating a
         // shared temporary path as evidence that a session owns the job.
         if local { p.cwd = move cwd }

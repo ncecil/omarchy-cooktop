@@ -15,9 +15,17 @@ struct Row: Decodable {
         count = try fields.decode(Int.self)
         value = try fields.decode(Double.self)
         link = fields.isAtEnd ? nil : try fields.decode([String].self)
-        guard fields.isAtEnd, count > 0, value >= 0, link == nil || link?.count == 6 else {
+        guard fields.isAtEnd, value >= 0, link == nil || link?.count == 6,
+              count > 0 || (count == 0 && link?[3] == "session" && !task.isEmpty) else {
             throw DecodingError.dataCorruptedError(in: fields, debugDescription: "Invalid Cooktop row")
         }
+    }
+
+    var detail: String {
+        // An agent's job can outlive its last local process.
+        if count == 0 { return task }
+        let label = group == task || task.isEmpty ? "" : task + " · "
+        return label + "\(count) " + (count == 1 ? "process" : "processes")
     }
 }
 
@@ -60,6 +68,7 @@ enum Metric: Int, CaseIterable {
         guard let value else { return "—" }
         if self == .io { return String(format: "%.1f MiB/s", value) }
         if self == .ram && rank {
+            if value > 0 && value < 1 { return "<1 MiB" }
             return value >= 1024 ? String(format: "%.1f GiB", value / 1024) : String(format: "%.0f MiB", value)
         }
         return String(format: value > 0 && value < 10 ? "%.1f%%" : "%.0f%%", value)
@@ -110,7 +119,7 @@ struct History {
         guard line.utf8.count <= 65536,
               let s = try? JSONDecoder().decode(Sample.self, from: Data(line.utf8)),
               s.at > 0, s.values.count == 4, s.ram.count == 2, s.ranks.count == 4,
-              s.ranks.allSatisfy({ $0.count <= 5 && (linking || $0.allSatisfy { $0.link == nil }) })
+              s.ranks.allSatisfy({ $0.count <= 5 && $0.allSatisfy { $0.count > 0 && (linking || $0.link == nil) } })
         else { return false }
         if let agents = s.agents {
             guard linking, agents.count == 4,

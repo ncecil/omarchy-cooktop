@@ -82,7 +82,8 @@ struct Details: View {
                     Text("Worktrees & apps").bold()
                 }
                 Spacer()
-                Text(["Machine CPU", "Combined RSS", "GPU activity", "Read + write"][metric.rawValue])
+                Text(["Machine CPU", byAgent && monitor.includesVM ? "Estimated RAM" : "Combined RSS",
+                      "GPU activity", "Read + write"][metric.rawValue])
                     .foregroundStyle(tint(metric))
             }
             VStack(spacing: 0) {
@@ -178,9 +179,7 @@ struct Details: View {
                 Text(metric.format(row.value, rank: true)).bold().layoutPriority(1)
             }
             HStack {
-                let task = row.group == row.task ? "" : row.task + " · "
-                Text(task + "\(row.count) " + (row.count == 1 ? "process" : "processes"))
-                    .font(.caption).foregroundStyle(.secondary)
+                Text(row.detail).font(.caption).foregroundStyle(.secondary).help(row.detail)
                 Spacer()
                 ProgressView(value: row.value, total: max(0.1, rows.first?.value ?? 0))
                     .tint(tint(metric)).frame(width: 92)

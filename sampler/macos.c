@@ -4,6 +4,7 @@
 #include <libproc.h>
 #include <mach/mach.h>
 #include <mach/mach_time.h>
+#include <poll.h>
 #include <stdint.h>
 #include <string.h>
 #include <sys/sysctl.h>
@@ -18,6 +19,31 @@ uint64_t cook_hz(void) {
 }
 uint64_t cook_page(void) { return getpagesize(); }
 uint64_t cook_cpus(void) { return sysconf(_SC_NPROCESSORS_ONLN); }
+
+// The app connects cooktop-vm's stdout to this sampler's stdin. Drain whole
+// frames, retaining only the newest one. Slow or dead guests never block the
+// host sample. A partial or oversized line cannot become the next sample.
+uint64_t cook_guests(uint8_t *out, size_t cap) {
+    static uint8_t frame[16384];
+    static size_t used;
+    struct pollfd fd = { .fd = STDIN_FILENO, .events = POLLIN };
+    size_t latest = 0;
+    uint8_t buf[4096];
+    for (int i=0; i<16 && poll(&fd,1,0)>0 && (fd.revents & POLLIN); i++) {
+        ssize_t n = read(fd.fd,buf,sizeof buf);
+        if (n <= 0) break;
+        for (ssize_t k=0; k<n; k++) {
+            if (buf[k]=='\n') {
+                latest = used < sizeof frame && used <= cap ? used : 0;
+                memcpy(out,frame,latest);
+                used = 0;
+            } else if (used < sizeof frame) {
+                frame[used++] = buf[k];
+            }
+        }
+    }
+    return latest;
+}
 
 int32_t cook_cpu(uint64_t *out, size_t len) {
     host_cpu_load_info_data_t cpu;

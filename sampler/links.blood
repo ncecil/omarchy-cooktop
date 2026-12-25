@@ -112,9 +112,9 @@ fn claude(mut links: Links, dir: str, current: Snapshot) needs { Platform, std.s
         let actual = (json.field("pid") ?? json).as_u64() ?? 0
         let stamp = (json.field("procStart") ?? json).as_str() ?? ""
         let start = current.rows[idx].start
-        if pid == 0 || pid != actual || start == 0 { continue }
+        if pid == 0 || pid != actual { continue }
         if std.os.target() is .MacOs {
-            if Platform.started(start,stamp) == 0 { continue }
+            if start == 0 || Platform.started(start,stamp) == 0 { continue }
         } else if number(stamp) != start { continue }
         let id = (json.field("sessionId") ?? json).as_str() ?? ""
         let root = (json.field("cwd") ?? json).as_str() ?? ""
