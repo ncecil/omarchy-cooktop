@@ -1,7 +1,7 @@
 namespace cooktop
 
 test "session metadata adapters with fake local records" {
-    provide { std.sys.Host, Linux } {
+    provide { std.sys.Host, Platform } {
         let base = std.os.env("COOKTOP_TEST_ROOT") ?? ""
         assert !base.is_empty()
         let now = std.sys.Clock.wall().ns.to_u64()/1000000000
@@ -13,7 +13,16 @@ test "session metadata adapters with fake local records" {
         assert (links.units.get("orbit-tests") ?? 0) == 1
         assert (links.recent.get("/demo/Projects/other") ?? 0) == 1
         assert !links.units.contains("ignored")
-        cursor_links(mut links,"$base/config",base,now)
+        assert checkout("$base/Projects/orbit/src",base) == "orbit"
+        if std.os.target() is .MacOs {
+            assert checkout("$base/git/team/orbit/src",base) == "orbit"
+            assert checkout("$base/git/team",base) == "team"
+            assert checkout("$base/git/other",base) == ""
+        } else {
+            assert checkout("$base/git/team/orbit/src",base) == ""
+            assert checkout("$base/git/team",base) == ""
+        }
+        links = refresh(base,Snapshot {},now)
         assert links.traces.len() == 2 && links.traces[1].transcript
         assert (links.roots.get("/demo/Projects/editor") ?? 0) == 2
         let cur = Snapshot {}
@@ -24,10 +33,33 @@ test "session metadata adapters with fake local records" {
         cur.rows.push(Process { parent:998, start:200, ticks:0, pages:0, name:"build" })
         claude(mut links,"$base/claude/sessions",cur)
         assert links.traces.len() == 2
-        cur.rows[0].start = 123
+        cur.rows[0].start = if std.os.target() is .MacOs { 1704067200123456 } else { 123 }
         claude(mut links,"$base/claude/sessions",cur)
         assert links.traces.len() == 3
         let hit = find_link(links,cur,1)
         assert hit.index == 3 && link_json(links,hit).contains("Maps")
+
+        if std.os.target() is .MacOs {
+            let pid = number(std.os.env("COOKTOP_TEST_PID") ?? "")
+            let live = mac_snapshot(base,true,Snapshot {})
+            let i = live.index.get(pid) ?? live.rows.len()
+            assert i < live.rows.len()
+            let task = live.rows[i]
+            assert task.group == "orbit" && task.cargo == "cargo test"
+            assert task.start > 0 && task.pages > 0 && task.io.is_some()
+            assert task.marker == "Codex:00000001-0000-0000-0000-000000000001"
+            assert find_link(links,live,i).index == 1
+            let hidden = mac_snapshot(base,false,live)
+            let j = hidden.index.get(pid) ?? hidden.rows.len()
+            assert j < hidden.rows.len()
+            assert hidden.rows[j].marker.is_empty() && hidden.rows[j].cwd.is_empty()
+            assert hidden.rows[j].group == "orbit"
+            // The same worker outside the configured home can still provide
+            // an exact match. Its scratch path must not supply folder hints.
+            let scratch = mac_snapshot("/demo",true,hidden)
+            let k = scratch.index.get(pid) ?? scratch.rows.len()
+            assert k < scratch.rows.len() && scratch.rows[k].cwd.is_empty()
+            assert find_link(links,scratch,k).index == 1
+        }
     }
 }
