@@ -45,10 +45,25 @@ test "Cargo ancestry, labels, SM activity and ranks" {
     cur.rows.push(Process { parent:12, start:1150, ticks:200, pages:256, name:"scenarios" })
     let gpu = Graphics {}
     gpu.sm.insert(15, DeviceSample { sum:20, count:2 })
-    let items = groups(cur,Snapshot {},s,gpu,Links {})
+    let items = groups(cur,Snapshot {},s,gpu,Links {},false).workloads
     assert items.len() == 1 && items[0].count == 2 && items[0].totals[2] == 10.0
     assert ranks(items).contains("[\"game / tree\",\"cargo test · scenarios\",2,25]")
     assert ranks([]) == "[[],[],[],[]]"
+}
+
+test "disk rate includes unranked traffic and distinguishes unavailable counters" {
+    let cur = Snapshot {}
+    let scale = Scale { hz:100, cores:4, page:4096, seconds:2.0, boot:1 }
+    assert disk_rate(cur,[]) == "null"
+    for i in 0..6 {
+        cur.index.insert(i+1,i)
+        cur.pids.push(i+1)
+        cur.rows.push(Process { parent:0, start:10, ticks:0, pages:0, name:"job $i", io:.Some(1048576) })
+    }
+    let items = groups(cur,Snapshot {},scale,Graphics {},Links {},false).workloads
+    assert !ranks(items).contains("job 5")
+    assert disk_rate(cur,items) == "3"
+    assert disk_rate(cur,groups(cur,cur,scale,Graphics {},Links {},false).workloads) == "0"
 }
 
 test "evidence priority, directory boundaries and ambiguous worktrees" {
@@ -85,7 +100,7 @@ test "shared checkout splits sessions and snapshot labels survive renaming" {
         cur.rows.push(Process { parent:1, start:3, ticks:150, pages:10, name:"build", group:"game", marker:"Codex:$id" })
     }
     let scale = Scale { hz:100, cores:4, page:4096, seconds:2.0, boot:1 }
-    let items = groups(cur,Snapshot {},scale,Graphics {},links)
+    let items = groups(cur,Snapshot {},scale,Graphics {},links,true).workloads
     assert items.len() == 2
     links.traces[0].title = "Renamed"
     assert ranks(items).contains("Chat 0") && !ranks(items).contains("Renamed")
@@ -95,4 +110,54 @@ test "shared checkout splits sessions and snapshot labels survive renaming" {
     assert !safe_path("/home/user/../escape")
     assert project("/home/a/.cursor/worktrees/game/ui", "/home/a") == "game / ui"
     assert project("/home/a/Projects/game/.claude/worktrees/maps", "/home/a") == "game / maps"
+}
+
+test "macOS scratch paths and shared helpers" {
+    assert mac_temp("/private/tmp") && mac_temp("/private/tmp/job")
+    assert mac_temp("/private/var/folders/ab/xyz/T/job")
+    assert !mac_temp("/private/tmp-two/job") && !mac_temp("/private/var/folders/ab/xyz/C/job")
+    assert mac_shared_app("Comet Helper (Aperitif Renderer") == "Comet"
+    assert mac_shared_app("Codex (Aperitif Renderer)") == "Codex"
+    assert mac_shared_app("Slack Helper") == "Slack"
+    assert mac_shared_app("com.apple.Virtualization.Virtua") == "Virtual machine"
+    assert mac_shared_app("com.docker.backend") == "Docker Desktop"
+    assert mac_shared_app("Docker Desktop Helper (GPU)") == "Docker Desktop"
+    assert mac_shared_app("docker") == "" && mac_shared_app("node") == ""
+}
+
+test "rank sessions before the cutoff and exclude path hints and shared services" {
+    let scale = Scale { hz:100, cores:1, page:4096, seconds:1.0, boot:1 }
+    let links = Links {}
+    let id = "01234567-1234-1234-1234-123456789abc"
+    let a = register(mut links,Trace { app:"Codex", id:id.clone(), title:"Build", root:"/repo" })
+    claim(mut links.roots,"/repo",a)
+    let cur = Snapshot {}
+    for i in 0..5 {
+        cur.pids.push(i+1)
+        let name = if i == 0 { "game" } else { "app $i" }
+        cur.rows.push(Process { parent:0, start:10, ticks:10, pages:512, name:move name, cwd:"/repo" })
+    }
+    cur.index.insert(6,5)
+    cur.pids.push(6)
+    cur.rows.push(Process { parent:0, start:10, ticks:1, pages:256, name:"node", marker:"Codex:$id" })
+    cur.pids.push(7)
+    cur.rows.push(Process { parent:6, start:11, ticks:4, pages:64, name:"tsc", group:"game" })
+    cur.index.insert(8,7)
+    cur.pids.push(8)
+    cur.rows.push(Process { parent:6, start:11, ticks:20, pages:1024, name:"backend", group:"Docker Desktop",
+                            shared:true, marker:"Codex:$id" })
+    cur.pids.push(9)
+    cur.rows.push(Process { parent:8, start:12, ticks:2, pages:512, name:"worker" })
+    let items = groups(cur,Snapshot {},scale,Graphics {},links,true)
+    assert !ranks(items.workloads).contains("node")
+    assert items.workloads[0].key == "game" && items.workloads[0].count == 1
+    assert items.workloads[0].link.contains("worktree")
+    assert items.workloads[6].key == "game" && items.workloads[6].link.contains("session")
+    assert items.agents.len() == 1 && items.agents[0].count == 2
+    assert items.agents[0].totals[0] == 5.0 && items.agents[0].totals[1] == 1.25
+    assert items.agents[0].tasks[0] == "game · tsc" && items.agents[0].tasks[1] == "node"
+    assert ranks(items.agents).contains("Build")
+    assert find_link(links,cur,7).index == 0 && find_link(links,cur,8).index == 0
+    assert groups(cur,Snapshot {},scale,Graphics {},links,false).agents.is_empty()
+    assert groups(cur,Snapshot {},scale,Graphics {},Links {},true).agents.is_empty()
 }

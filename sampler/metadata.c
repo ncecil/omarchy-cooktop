@@ -81,16 +81,14 @@ done:
     return used;
 }
 
+size_t cook_environment(uint64_t pid, char *data, size_t cap);
+
 // Inspect only session ID markers. Never forward a process environment.
 uint64_t cook_marker(uint64_t pid, uint8_t *out, size_t cap) {
     static const char *keys[]={"CODEX_THREAD_ID=","CLAUDE_CODE_SESSION_ID=","CURSOR_CONVERSATION_ID="};
     if (cap<37) return 0;
-    char path[64], data[32768];
-    snprintf(path,sizeof path,"/proc/%llu/environ",(unsigned long long)pid);
-    FILE *fp=fopen(path,"re");
-    if (!fp) return 0;
-    size_t n=fread(data,1,sizeof data,fp);
-    fclose(fp);
+    char data[32768];
+    size_t n=cook_environment(pid,data,sizeof data);
     for (size_t i=0; i<n;) {
         size_t len=strnlen(data+i,n-i);
         if (i+len>=n) break;

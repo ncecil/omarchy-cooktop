@@ -8,6 +8,16 @@
 uint64_t cook_hz(void) { return sysconf(_SC_CLK_TCK); }
 uint64_t cook_page(void) { return sysconf(_SC_PAGESIZE); }
 uint64_t cook_cpus(void) { return sysconf(_SC_NPROCESSORS_ONLN); }
+size_t cook_environment(uint64_t pid, char *data, size_t cap) {
+    char path[64];
+    snprintf(path,sizeof path,"/proc/%llu/environ",(unsigned long long)pid);
+    FILE *fp=fopen(path,"re");
+    if (!fp) return 0;
+    size_t n=fread(data,1,cap,fp);
+    fclose(fp);
+    return n;
+}
+
 int32_t cook_owned(uint64_t pid) {
     if (pid == (uint64_t)getpid()) return 0;
     char path[40];

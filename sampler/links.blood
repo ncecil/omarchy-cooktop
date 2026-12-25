@@ -61,9 +61,9 @@ fn register(mut links: Links, move trace: Trace) -> u64 {
     i
 }
 
-fn metadata(path: str, kind: u64, id: str) -> Vec<Vec<str>> needs { Linux } {
+fn metadata(path: str, kind: u64, id: str) -> Vec<Vec<str>> needs { Platform } {
     let buffer = [0u8;131072]
-    let n = Linux.query(path,kind,id,mut buffer)
+    let n = Platform.query(path,kind,id,mut buffer)
     let data = std.text.from_utf8_slice(buffer[0..n]) ?? ""
     let rows = Vec.new<Vec<str>>()
     for line in std.text.split_views(data,"\n") {
@@ -74,7 +74,7 @@ fn metadata(path: str, kind: u64, id: str) -> Vec<Vec<str>> needs { Linux } {
     rows
 }
 
-fn codex(mut links: Links, dir: str, home: str, now: u64) needs { Linux } {
+fn codex(mut links: Links, dir: str, home: str, now: u64) needs { Platform, std.sys.Fs } {
     let state = "$dir/state_5.sqlite"
     let queried = 0u64
     for r in metadata(state,0,"") {
@@ -82,12 +82,12 @@ fn codex(mut links: Links, dir: str, home: str, now: u64) needs { Linux } {
         let at = number(r[3])
         let i = register(mut links,Trace { app:"Codex", id:r[0].clone(), title:display_title(r[1]), root:r[2].clone() })
         if i == 0 || delta(now,at) > 1800 { continue }
-        if !project(r[2],home).is_empty() { claim(mut links.recent,r[2],i) }
+        if !checkout(r[2],home).is_empty() { claim(mut links.recent,r[2],i) }
         if queried >= 12 { continue }
         queried += 1
         for action in metadata("$dir/thread_history_1.sqlite",2,r[0]) {
             if action.len()!=2 { continue }
-            if safe_path(action[0]) && !project(action[0],home).is_empty() {
+            if safe_path(action[0]) && !checkout(action[0],home).is_empty() {
                 claim(mut links.recent,action[0],i)
             }
             claim(mut links.units,action[1],i)
@@ -100,7 +100,7 @@ fn codex(mut links: Links, dir: str, home: str, now: u64) needs { Linux } {
     }
 }
 
-fn claude(mut links: Links, dir: str, current: Snapshot) needs { std.sys.Fs } {
+fn claude(mut links: Links, dir: str, current: Snapshot) needs { Platform, std.sys.Fs } {
     let files = std.sys.Fs.list(dir) ?? []
     for e in files {
         if !e.name.ends_with(".json") { continue }
@@ -110,8 +110,12 @@ fn claude(mut links: Links, dir: str, current: Snapshot) needs { std.sys.Fs } {
         let raw = command_line("$dir/${e.name}") ?? ""
         let json = std.json.Cursor.new(raw)
         let actual = (json.field("pid") ?? json).as_u64() ?? 0
-        let start = (json.field("procStart") ?? json).as_str() ?? ""
-        if pid == 0 || pid != actual || number(start) != current.rows[idx].start { continue }
+        let stamp = (json.field("procStart") ?? json).as_str() ?? ""
+        let start = current.rows[idx].start
+        if pid == 0 || pid != actual || start == 0 { continue }
+        if std.os.target() is .MacOs {
+            if Platform.started(start,stamp) == 0 { continue }
+        } else if number(stamp) != start { continue }
         let id = (json.field("sessionId") ?? json).as_str() ?? ""
         let root = (json.field("cwd") ?? json).as_str() ?? ""
         let title = (json.field("name") ?? json).as_str() ?? ""
@@ -120,7 +124,7 @@ fn claude(mut links: Links, dir: str, current: Snapshot) needs { std.sys.Fs } {
     }
 }
 
-fn cursor_links(mut links: Links, config: str, home: str, now: u64) needs { Linux, std.sys.Fs } {
+fn cursor_links(mut links: Links, config: str, home: str, now: u64) needs { Platform, std.sys.Fs } {
     for r in metadata("$config/Cursor/User/globalStorage/state.vscdb",3,"") {
         if r.len()!=5 || (r[3]!="local" && r[3]!="worktree") { continue }
         let at = number(r[4])
@@ -134,19 +138,21 @@ fn cursor_links(mut links: Links, config: str, home: str, now: u64) needs { Linu
     }
 }
 
-fn refresh(home: str, current: Snapshot, now: u64) -> Links needs { Linux, std.sys.Fs, std.sys.Env } {
+fn refresh(home: str, current: Snapshot, now: u64) -> Links needs { Platform, std.sys.Fs, std.sys.Env } {
     let links = Links {}
     if home.is_empty() { return links }
     codex(mut links,std.sys.Env.var("CODEX_HOME") ?? "$home/.codex",home,now)
     let base = std.sys.Env.var("CLAUDE_CONFIG_DIR") ?? "$home/.claude"
     claude(mut links,"$base/sessions",current)
-    cursor_links(mut links,std.sys.Env.var("XDG_CONFIG_HOME") ?? "$home/.config",home,now)
+    let config = if std.os.target() is .MacOs { "$home/Library/Application Support" }
+                 else { std.sys.Env.var("XDG_CONFIG_HOME") ?? "$home/.config" }
+    cursor_links(mut links,config,home,now)
     links
 }
 
-fn marker(pid: u64) -> str needs { Linux } {
+fn marker(pid: u64) -> str needs { Platform } {
     let buf = [0u8;37]
-    if Linux.marker(pid,mut buf)!=37 { return "" }
+    if Platform.marker(pid,mut buf)!=37 { return "" }
     let id = std.text.from_utf8_slice(buf[1..37]) ?? ""
     if !valid_id(id) { return "" }
     let app = if buf[0]==48 { "Codex" } else if buf[0]==49 { "Claude Code" } else { "Cursor" }
@@ -154,12 +160,13 @@ fn marker(pid: u64) -> str needs { Linux } {
 }
 
 fn find_link(links: Links, current: Snapshot, row: u64) -> Match {
-    if links.traces.is_empty() { return Match {} }
+    if links.traces.is_empty() || current.rows[row].shared { return Match {} }
     let p = current.rows[row]
     let ancestor = row
     for _ in 0..16 {
         if ancestor >= current.rows.len() { break }
         let a = current.rows[ancestor]
+        if a.shared { break }
         let pid = current.pids[ancestor]
         let parent = links.parents.get("$pid:${a.start}") ?? 0
         if parent > 0 { return Match { index:parent, why:"session" } }

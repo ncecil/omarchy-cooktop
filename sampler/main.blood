@@ -1,9 +1,22 @@
 namespace cooktop
 
-extern service Linux {
+extern service Platform {
     fn query(path: [u8], kind: u64, id: [u8], mut out: [u8]) -> u64 = "cook_query";
     fn marker(pid: u64, mut out: [u8]) -> u64 = "cook_marker";
+    @target(os: "linux")
     fn owned(pid: u64) -> i32 = "cook_owned";
+    @target(os: "macos")
+    fn cpu(mut out: [u64]) -> i32 = "cook_cpu";
+    @target(os: "macos")
+    fn memory(mut out: [u64]) -> i32 = "cook_memory";
+    @target(os: "macos")
+    fn pids(mut out: [i32]) -> u64 = "cook_pids";
+    @target(os: "macos")
+    fn process(pid: u64, mut info: [u64], mut name: [u8], mut cwd: [u8]) -> i32 = "cook_process";
+    @target(os: "macos")
+    fn arguments(pid: u64, mut out: [u8]) -> u64 = "cook_arguments";
+    @target(os: "macos")
+    fn started(start: u64, stamp: [u8]) -> i32 = "cook_started";
     fn hz() -> u64 = "cook_hz";
     fn page() -> u64 = "cook_page";
     fn cpus() -> u64 = "cook_cpus";
@@ -11,7 +24,12 @@ extern service Linux {
     fn gpu(since: u64, mut out: [u64]) -> u64 = "cook_gpu";
 }
 
-fn cpu() -> (u64,u64) needs { std.sys.Fs } {
+fn cpu() -> (u64,u64) needs { Platform, std.sys.Fs } {
+    if std.os.target() is .MacOs {
+        let data = [0u64;2]
+        if Platform.cpu(mut data) == 0 { return (0,0) }
+        return (data[0],data[1])
+    }
     let raw = read("/proc/stat")
     let line = raw[0..(raw.find("\n") ?? raw.len())]
     let fields = std.text.split_whitespace(line)
@@ -22,6 +40,7 @@ fn cpu() -> (u64,u64) needs { std.sys.Fs } {
 }
 
 fn pressure(kind: str) -> str needs { std.sys.Fs } {
+    if std.os.target() is .MacOs { return "null" }
     let data = read("/proc/pressure/$kind")
     let fields = std.text.split_views(data," ")
     if fields.len() < 2 || !fields[1].starts_with("avg10=") { return "null" }
@@ -29,7 +48,12 @@ fn pressure(kind: str) -> str needs { std.sys.Fs } {
     decimal(n)
 }
 
-fn memory() -> (u64,u64) needs { std.sys.Fs } {
+fn memory() -> (u64,u64) needs { Platform, std.sys.Fs } {
+    if std.os.target() is .MacOs {
+        let data = [0u64;2]
+        if Platform.memory(mut data) == 0 { return (0,0) }
+        return (data[0],data[1])
+    }
     let total = 0u64
     let avail = 0u64
     let data = read("/proc/meminfo")
@@ -44,21 +68,23 @@ fn memory() -> (u64,u64) needs { std.sys.Fs } {
     (delta(total,avail),total)
 }
 
-fn boot_ticks(hz: u64) -> u64 needs { std.sys.Fs } {
+fn boot_ticks(hz: u64) -> u64 needs { std.sys.Clock, std.sys.Fs } {
+    // Compare new processes with the previous sample in the OS's start-time units.
+    if std.os.target() is .MacOs { return std.sys.Clock.wall().ns.to_u64()/1000 }
     let s = read("/proc/uptime")
     let uptime = std.num.parse_f64(s[0..(s.find(" ") ?? s.len())]) ?? 0.0
     (uptime * hz.to_f64()).to_u64()
 }
 
-fn run() needs { Linux, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+fn run() needs { Platform, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
     let home = std.sys.Env.var("HOME") ?? ""
     let linking = !std.os.args().contains("--no-links")
     let links = Links {}
     let nextRefresh = 0u64
-    let hz = Linux.hz()
-    let cores = Linux.cpus()
-    let page = Linux.page()
-    let enabled = Linux.init() == 1
+    let hz = Platform.hz()
+    let cores = Platform.cpus()
+    let page = Platform.page()
+    let enabled = Platform.init() == 1
     let last = 0u64
     let then = std.sys.Clock.now()
     let boot = boot_ticks(hz)
@@ -85,8 +111,16 @@ fn run() needs { Linux, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Stdio } 
             links = refresh(home,rows,at/1000000)
             nextRefresh = now + 15000000000
         }
-        let leaders = ranks(groups(rows,old,scale,gpu,links))
-        let line = "{\"at\":${at/1000},\"values\":[${decimal(busy)},${decimal(ram)},${gpu.busy},$io],"
+        let grouped = groups(rows,old,scale,gpu,links,linking && std.os.target() is .MacOs)
+        let leaders = ranks(grouped.workloads)
+        let cpuValue = if current.0 > before.0 && before.0 > 0 { decimal(busy) } else { "null" }
+        let ramValue = if total > 0 { decimal(ram) } else { "null" }
+        let line = "{\"at\":${at/1000},\"values\":[$cpuValue,$ramValue,${gpu.busy},$io],"
+        if std.os.target() is .MacOs {
+            // Keep the Linux PSI slot in percent. Disk traffic has different units.
+            line.push("\"ioMiBps\":${disk_rate(rows,grouped.workloads)},")
+            if linking { line.push("\"agents\":${ranks(grouped.agents)},") }
+        }
         line.push("\"cores\":$cores,\"ram\":[$used,$total],\"vram\":${gpu.vram},")
         line.push("\"wait\":[$cpuWait,$memWait],\"ranks\":$leaders}\n")
         std.sys.Stdio.write_out(line)?
@@ -100,5 +134,5 @@ fn run() needs { Linux, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Stdio } 
 }
 
 pub fn main() needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
-    provide { Linux } { run()? }
+    provide { Platform } { run()? }
 }

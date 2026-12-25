@@ -8,12 +8,12 @@ struct Graphics {
     sm: Map<u64,DeviceSample> = Map.new()
 }
 
-fn graphics(enabled: bool, now: u64, mut last: u64) -> Graphics needs { Linux } {
+fn graphics(enabled: bool, now: u64, mut last: u64) -> Graphics needs { Platform } {
     let result = Graphics {}
     if !enabled { return result }
     let data = [0u64;3075]
     let since = std.num.max(last, now-2500000)
-    let n = Linux.gpu(since, mut data)
+    let n = Platform.gpu(since, mut data)
     if n < 3 { return result }
     result.busy = "${data[0]}"
     if data[2] > 0 { result.vram = "[${data[1]/1048576},${data[2]/1048576}]" }
@@ -64,6 +64,7 @@ fn usage(pid: u64, row: Process, prev: Snapshot, scale: Scale, gpu: Graphics) ->
 }
 
 fn owner(row: Process, current: Snapshot) -> (str,str) {
+    if row.shared { return (row.group.clone(),row.name.clone()) }
     let group = row.group.clone()
     let task = row.cargo.clone()
     let parent = row.parent
@@ -71,7 +72,7 @@ fn owner(row: Process, current: Snapshot) -> (str,str) {
         let i = current.index.get(parent) ?? current.rows.len()
         if i >= current.rows.len() { break }
         let p = current.rows[i]
-        if p.name == "systemd" || p.name == "codex" || p.name == "ChatGPT" { break }
+        if p.shared || p.name == "systemd" || p.name == "codex" || p.name == "ChatGPT" { break }
         if group.is_empty() { group = p.group.clone() }
         if task.is_empty() { task = p.cargo.clone() }
         parent = p.parent
@@ -82,28 +83,48 @@ fn owner(row: Process, current: Snapshot) -> (str,str) {
     (group,task)
 }
 
-fn groups(current: Snapshot, prev: Snapshot, scale: Scale, gpu: Graphics, links: Links) -> Vec<Group> {
+struct Rankings { workloads: Vec<Group> = [], agents: Vec<Group> = [] }
+
+fn tally(mut group: Group, values: [f64;4], task: str) {
+    group.count += 1
+    for k in 0..4 {
+        group.totals[k] += values[k]
+        if values[k] > group.peak[k] {
+            group.peak[k] = values[k]
+            group.tasks[k] = task.clone()
+        }
+    }
+}
+
+fn groups(current: Snapshot, prev: Snapshot, scale: Scale, gpu: Graphics, links: Links, byAgent: bool) -> Rankings {
     let keys = Map.new<str,u64>()
-    let out = Vec.new<Group>()
+    let sessions = Map.new<u64,u64>()
+    let out = Rankings {}
     for i in 0..current.rows.len() {
         let row = current.rows[i]
         let values = usage(current.pids[i],row,prev,scale,gpu)
         let (key,task) = owner(row,current)
         let hit = find_link(links,current,i)
-        let bucket = "$key|${hit.index}"
-        let j = keys.get(bucket) ?? out.len()
-        if j == out.len() {
+        let session = byAgent && hit.index > 0 && hit.why == "session"
+        let bucket = if session { "$key|${hit.index}|session" } else { "$key|${hit.index}" }
+        let j = keys.get(bucket) ?? out.workloads.len()
+        if j == out.workloads.len() {
             keys.insert(move bucket,j)
-            out.push(Group { key: move key, link:link_json(links,hit) })
+            out.workloads.push(Group { key:key.clone(), link:link_json(links,hit) })
         }
-        out[j].count += 1
-        for k in 0..4 {
-            out[j].totals[k] += values[k]
-            if values[k] > out[j].peak[k] {
-                out[j].peak[k] = values[k]
-                out[j].tasks[k] = task.clone()
-            }
+        tally(mut out.workloads[j],values,task)
+
+        // Accumulate by session before the top-five cutoff. A path match can
+        // include unrelated work in the same checkout, so exclude it here.
+        if !session { continue }
+        let a = sessions.get(hit.index) ?? out.agents.len()
+        if a == out.agents.len() {
+            sessions.insert(hit.index,a)
+            let app = links.traces[hit.index-1].app.clone()
+            out.agents.push(Group { key:move app, link:link_json(links,hit) })
         }
+        let label = if key == task { task.clone() } else { "$key · $task" }
+        tally(mut out.agents[a],values,label)
     }
     out
 }
@@ -112,6 +133,17 @@ fn decimal(n: f64) -> str {
     let s = ""
     std.text.push_f64_trimmed(mut s,n,1)
     s
+}
+
+// Include groups below the top-five cutoff. Distinguish idle from unavailable.
+fn disk_rate(current: Snapshot, rows: Vec<Group>) -> str {
+    for p in current.rows {
+        if p.io.is_none() { continue }
+        let rate = 0.0
+        for g in rows { rate += g.totals[3] }
+        return decimal(rate)
+    }
+    "null"
 }
 
 fn ranks(rows: Vec<Group>) -> str {
