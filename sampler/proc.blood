@@ -3,7 +3,8 @@ namespace cooktop
 struct Process {
     parent: u64, start: u64, ticks: u64, pages: u64,
     cwd: str = "", marker: str = "", unit: str = "",
-    name: str, group: str = "", cargo: str = "", io: Option<u64> = .None
+    name: str, group: str = "", cargo: str = "", io: Option<u64> = .None,
+    shared: bool = false, markerChecked: bool = false
 }
 
 struct Snapshot {
@@ -51,6 +52,21 @@ fn project(path: str, home: str) -> str {
     } else if tail.starts_with("/Projects/") || tail.starts_with("/Work/") {
         let a = std.text.split_views(tail, "/")
         if a.len() >= 3 && !a[2].is_empty() { return clean(a[2]) }
+    }
+    ""
+}
+
+// On macOS, also recognize nested checkouts under ~/git. A linked worktree
+// has a .git file instead of a directory.
+fn checkout(path: str, home: str) -> str needs { std.sys.Fs } {
+    let label = project(path,home)
+    if std.os.target() is .Linux { return label }
+    if !label.is_empty() || home.is_empty() || !path.starts_with("$home/git/") { return label }
+    let dir = path.clone()
+    for _ in 0..20 {
+        if !dir.starts_with("$home/git/") { break }
+        if std.sys.Fs.exists("$dir/.git") ?? false { return clean(std.path.file_name(dir) ?? "") }
+        dir = std.path.parent(dir) ?? ""
     }
     ""
 }
@@ -113,12 +129,94 @@ fn traffic(s: str) -> Option<u64> {
     .Some(total)
 }
 
-fn snapshot(home: str, linking: bool, prior: Snapshot) -> Snapshot needs { Linux, std.sys.Fs } fails { std.sys.IoError } {
+// libproc reports physical paths, including /private for /tmp and /var.
+fn mac_temp(path: str) -> bool {
+    if path == "/private/tmp" || path.starts_with("/private/tmp/") { return true }
+    if !path.starts_with("/private/var/folders/") { return false }
+    let parts = std.text.split_views(path,"/")
+    parts.len() >= 7 && parts[6] == "T"
+}
+
+// Helpers can inherit a launcher's session even when they serve many jobs.
+// macOS truncates process names at 31 bytes, sometimes mid-suffix.
+fn mac_shared_app(label: str) -> str {
+    if label.starts_with("com.apple.Virtualization.Virtua") { return "Virtual machine" }
+    if label.starts_with("com.docker.") || label == "Docker Desktop" { return "Docker Desktop" }
+    let cut = label.find(" Helper (") ?? label.find(" (Aperitif") ?? 0
+    if cut > 0 { return clean(label[0..cut]) }
+    if label.ends_with(" Helper") { return clean(label[0..label.len()-7]) }
+    ""
+}
+
+fn record(mut result: Snapshot, prior: Snapshot, pid: u64, move p: Process, move cwd: str,
+          home: str, linking: bool) needs { Platform, std.sys.Fs } {
+    let local = cwd.starts_with("$home/")
+    let eligible = if std.os.target() is .MacOs { !p.shared && !home.is_empty() && (local || mac_temp(cwd)) }
+                   else { local }
+    if linking && eligible {
+        // Look up explicit markers in scratch directories without treating a
+        // shared temporary path as evidence that a session owns the job.
+        if local { p.cwd = move cwd }
+        p.markerChecked = true
+        let old = prior.index.get(pid) ?? prior.rows.len()
+        if old < prior.rows.len() && prior.rows[old].markerChecked && prior.rows[old].start == p.start
+            && prior.rows[old].name == p.name && prior.rows[old].cwd == p.cwd {
+            p.marker = prior.rows[old].marker.clone()
+        } else {
+            p.marker = marker(pid)
+        }
+        if std.os.target() is .Linux {
+            let cg = read("/proc/$pid/cgroup").trim()
+            let leaf = std.path.file_name(cg) ?? ""
+            p.unit = std.text.strip_suffix(leaf,".service") ?? ""
+        }
+    }
+    result.index.insert(pid,result.rows.len())
+    result.rows.push(move p)
+    result.pids.push(pid)
+}
+
+fn mac_snapshot(home: str, linking: bool, prior: Snapshot) -> Snapshot needs { Platform, std.sys.Fs } {
+    let result = Snapshot {}
+    let pids = [0i32;16384]
+    let count = Platform.pids(mut pids)
+    let data = [0u64;7]
+    let name = [0u8;64]
+    let path = [0u8;1024]
+    for i in 0..count {
+        if pids[i] <= 0 { continue }
+        let pid = pids[i].to_u64()
+        if Platform.process(pid,mut data,mut name,mut path) == 0 { continue }
+        let label = std.text.from_utf8_slice(name[0..data[5]]) ?? "?"
+        let cwd = std.text.from_utf8_slice(path[0..data[6]]) ?? ""
+        let app = mac_shared_app(label)
+        let p = Process { parent:data[0], start:data[1], ticks:data[2], pages:data[3],
+                          name:executable(label,label), shared:!app.is_empty() }
+        if p.shared {
+            p.group = move app
+            if label.contains("Renderer") { p.name = "Renderer" }
+            else if label.contains(" (GPU") { p.name = "GPU helper" }
+            else if label.contains("Helper") || label.contains(" (Aperitif") { p.name = "Helper" }
+            else if p.group == "Virtual machine" { p.name = "Apple Virtualization" }
+        } else { p.group = checkout(cwd,home) }
+        if data[4] != std.u64.MAX { p.io = .Some(data[4]) }
+        if p.name == "cargo" {
+            let args = [0u8;4096]
+            let n = Platform.arguments(pid,mut args)
+            p.cargo = cargo_task(std.text.from_utf8_slice(args[0..n]) ?? "")
+        }
+        record(mut result,prior,pid,move p,move cwd,home,linking)
+    }
+    result
+}
+
+fn snapshot(home: str, linking: bool, prior: Snapshot) -> Snapshot needs { Platform, std.sys.Fs } fails { std.sys.IoError } {
+    if std.os.target() is .MacOs { return mac_snapshot(home,linking,prior) }
     let result = Snapshot {}
     let entries = std.sys.Fs.list("/proc")?
     for e in entries {
         let pid = number(e.name)
-        if pid == 0 || Linux.owned(pid) == 0 { continue }
+        if pid == 0 || Platform.owned(pid) == 0 { continue }
         let base = "/proc/$pid"
         let .Some(p) = parse_stat(read("$base/stat")) else { continue }
         let cwd = std.sys.Fs.read_link("$base/cwd") ?? ""
@@ -128,22 +226,8 @@ fn snapshot(home: str, linking: bool, prior: Snapshot) -> Snapshot needs { Linux
             p.name = executable(path,p.name)
         }
         if p.name == "cargo" { p.cargo = cargo_task(command_line("$base/cmdline") ?? "") }
-        if linking && cwd.starts_with("$home/") {
-            let old = prior.index.get(pid) ?? prior.rows.len()
-            if old < prior.rows.len() && prior.rows[old].start == p.start && prior.rows[old].name == p.name && prior.rows[old].cwd == cwd {
-                p.marker = prior.rows[old].marker.clone()
-            } else {
-                p.marker = marker(pid)
-            }
-            let cg = read("$base/cgroup").trim()
-            let leaf = std.path.file_name(cg) ?? ""
-            p.unit = std.text.strip_suffix(leaf,".service") ?? ""
-            p.cwd = move cwd
-        }
         p.io = traffic(read("$base/io"))
-        result.index.insert(pid,result.rows.len())
-        result.rows.push(move p)
-        result.pids.push(pid)
+        record(mut result,prior,pid,move p,move cwd,home,linking)
     }
     result
 }
